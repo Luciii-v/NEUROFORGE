@@ -23,6 +23,13 @@ import neuroforge_core  # noqa: E402
 CLASSES = ("alpha", "beta", "gamma")
 
 
+@pytest.fixture(autouse=True)
+def no_weight_downloads(monkeypatch):
+    """Build pretrained backbones with random weights so tests never hit the network."""
+    original = neuroforge_core._build_pretrained_candidate
+    monkeypatch.setattr(neuroforge_core, "_build_pretrained_candidate", lambda config, num_classes, pretrained=True: original(config, num_classes, pretrained=False))
+
+
 @pytest.fixture(scope="session")
 def tiny_dataset(tmp_path_factory):
     root = tmp_path_factory.mktemp("data") / "tiny"
@@ -127,6 +134,76 @@ def test_every_block_type_runs_forward(block_type, size):
     assert model(torch.randn(2, 3, size, size)).shape == (2, 5)
 
 
+@pytest.mark.parametrize("seed", range(25))
+def test_hybrid_mutations_stay_valid_and_switch_families(seed):
+    rng = random.Random(seed)
+    config = dict(architect.DEFAULT_CONFIG)
+    for _ in range(40):
+        config, operations = architect.mutate_config(config, rng=rng, return_operations=True, search_space="hybrid")
+        neuroforge_core.validate_config(config)
+        assert operations
+        if neuroforge_core.is_pretrained_config(config):
+            assert config["backbone"] in architect.backbone_choices(large_backbones=False)
+
+
+def test_family_switch_is_recorded():
+    rng = random.Random(0)
+    seen = set()
+    config = dict(architect.DEFAULT_CONFIG)
+    for _ in range(300):
+        config, operations = architect.mutate_config(config, rng=rng, return_operations=True, search_space="hybrid")
+        seen |= {(op.get("from"), op.get("to")) for op in operations if op["field"] == "family"}
+    assert ("scratch", "pretrained") in seen and ("pretrained", "scratch") in seen
+
+
+def test_audio_search_space_stays_scratch():
+    rng = random.Random(1)
+    config = dict(architect.DEFAULT_CONFIG)
+    for _ in range(300):
+        config = architect.mutate_config(config, rng=rng, modality="audio", search_space="hybrid")
+        assert not neuroforge_core.is_pretrained_config(config)
+
+
+def test_pretrained_config_rejects_wrong_stage_description():
+    config = neuroforge_core.pretrained_config("resnet18")
+    with pytest.raises(ValueError):
+        neuroforge_core.validate_config({**config, "filters": [32, 64, 128, 256]})
+    with pytest.raises(ValueError):
+        neuroforge_core.validate_config({**config, "finetune": "half"})
+
+
+@pytest.mark.parametrize("backbone", ["resnet18", "efficientnet_b0", "mobilenet_v3_small"])
+@pytest.mark.parametrize("finetune", ["head", "last", "full"])
+def test_pretrained_candidates_freeze_as_declared(backbone, finetune):
+    config = neuroforge_core.pretrained_config(backbone, finetune=finetune, input_size=160)
+    model = neuroforge_core._build_model(config, num_classes=5)
+    head = getattr(model, model.nf_head_prefix)
+    assert all(p.requires_grad for p in head.parameters())
+    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    total = sum(p.numel() for p in model.parameters())
+    head_size = sum(p.numel() for p in head.parameters())
+    if finetune == "head":
+        assert trainable == head_size
+    elif finetune == "last":
+        assert head_size < trainable < total
+    else:
+        assert trainable == total
+    model.eval()
+    assert model(torch.randn(2, 3, 160, 160)).shape == (2, 5)
+
+
+def test_frozen_batchnorm_keeps_running_stats():
+    model = neuroforge_core._build_model(neuroforge_core.pretrained_config("resnet18", finetune="head"), num_classes=3)
+    neuroforge_core._set_train_mode(model)
+    assert not model.bn1.training and model.fc.training
+
+
+def test_size_penalty_does_not_ban_large_models():
+    small = {"accuracy": 50, "precision": 50, "f1": 50, "parameters": 220_000, "inference_latency_per_sample_seconds": 0.001}
+    large = {**small, "accuracy": 52, "precision": 52, "f1": 52, "parameters": 11_000_000}
+    assert architect._fitness(large) > architect._fitness(small)
+
+
 def test_plain_blocks_keep_legacy_state_dict_layout():
     legacy_keys = {"features.0.weight", "features.1.running_mean", "classifier.weight"}
     keys = set(neuroforge_core.DynamicCNN(architect.DEFAULT_CONFIG, num_classes=3).state_dict())
@@ -165,6 +242,52 @@ def test_search_can_be_stopped(sandbox, tiny_dataset):
     )
     assert result["metadata"]["stopped_early"] is True
     assert result["metadata"]["generations_completed"] == 1
+
+
+def test_hybrid_search_seeds_backbones_and_promotes(sandbox, tiny_dataset):
+    result = architect.run_architect_search(
+        generations=1, population_size=4, proxy_epochs=1, promote_top_k=2,
+        dataset_dir=str(tiny_dataset), output_dir=str(sandbox), search_space="hybrid",
+    )
+    first = [c for c in result["history"] if c["generation"] == 1]
+    assert any(neuroforge_core.is_pretrained_config(c["config"]) for c in first)
+    assert any(not neuroforge_core.is_pretrained_config(c["config"]) for c in first)
+    promoted = [c for c in result["history"] if c.get("stage") == "promotion"]
+    assert len(promoted) == 2 and {c["proxy_epochs"] for c in promoted} == {2}
+    assert result["best_candidate_id"] in {c["candidate_id"] for c in promoted}
+    assert result["metadata"]["search_space"] == "hybrid"
+
+
+def test_scratch_search_space_never_builds_backbones(sandbox, tiny_dataset):
+    result = architect.run_architect_search(
+        generations=2, population_size=3, proxy_epochs=1, promote_top_k=0,
+        dataset_dir=str(tiny_dataset), output_dir=str(sandbox), search_space="scratch",
+    )
+    assert not any(neuroforge_core.is_pretrained_config(c["config"]) for c in result["history"])
+
+
+def test_pretrained_winner_trains_and_serves(client, sandbox, tiny_dataset):
+    config = neuroforge_core.pretrained_config("resnet18", finetune="last", input_size=160)
+    out = architect.train_final_model(
+        config=config, dataset_dir=str(tiny_dataset), epochs=2,
+        output_weights_path=str(sandbox / "best_model_weights.pth"),
+        output_metadata_path=str(sandbox / "best_model_metadata.json"),
+        output_config_path=str(sandbox / "best_model_config.json"),
+    )
+    assert "resnet18" in Path(out["bundle_dir"]).name
+    meta = json.loads((sandbox / "best_model_metadata.json").read_text())
+    assert meta["training_mode"] == "neuroforge_pretrained" and meta["backbone"] == "resnet18"
+    assert meta["preprocessing"]["center_crop"] == 160 and meta["training"]["finetune"] == "last"
+
+    client.post("/api/dataset/load", json={"path": str(tiny_dataset)})
+    image = client.get("/api/sample-image", params={"rel_path": "alpha/00.png"}).content
+    prediction = client.post("/api/predict", files={"file": ("x.png", image, "image/png")}).json()
+    assert prediction["prediction"] in CLASSES
+    assert prediction["saliency_map"], "Grad-CAM should work on torchvision backbones"
+    rows = {r["id"]: r for r in client.get("/api/comparison").json()["models"]}
+    assert rows["dynamic_cnn"]["family"] == "pretrained" and "ResNet-18" in rows["dynamic_cnn"]["kind"]
+    assert rows["dynamic_cnn"]["pretrained"] is True
+    assert rows["resnet18"]["pretrained"] is True and rows["manual_cnn"]["pretrained"] is False
 
 
 def test_final_training_selects_on_valid_and_writes_bundle(sandbox, tiny_dataset):

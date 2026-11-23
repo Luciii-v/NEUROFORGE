@@ -3,8 +3,9 @@ import ArchitectureSequencer from './ArchitectureSequencer';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, BarChart3, Database, Download, Info, Moon, Play, RotateCcw, Save, Sun, Trash2, UploadCloud, Zap, Award, Check, Layers } from 'lucide-react';
 import soundEngine from '../utils/soundEngine';
+import { BACKBONE_LABELS, backboneLabel, finetuneLabel, isPretrained } from '../evidence/api';
 
-const initialSearch = { generations: 3, population: 4, proxyEpochs: 2 };
+const initialSearch = { generations: 3, population: 6, proxyEpochs: 2, space: 'hybrid', largeBackbones: false };
 const SAVED_RUNS_KEY = 'neuroforge:saved-runs:v1';
 
 const readSavedRuns = () => {
@@ -26,12 +27,20 @@ const mutationLabel = (field = '') => {
     dropout: 'dropout',
     num_layers: 'layer count',
     pooling: 'pooling',
+    family: 'model family',
+    backbone: 'backbone',
+    finetune: 'fine-tuning',
+    learning_rate: 'learning rate',
+    augment: 'augmentation',
+    label_smoothing: 'label smoothing',
   })[field] || field.replaceAll('_', ' ');
 };
 
 const mutationValue = (value, field = '') => {
   if (typeof value === 'boolean') return value ? 'on' : 'off';
   if (field === 'dropout') return `${Math.round(Number(value) * 100)}%`;
+  if (field === 'backbone') return BACKBONE_LABELS[value] || String(value);
+  if (field === 'finetune') return finetuneLabel(value);
   const indexed = field.match(/^kernel_sizes\[(\d+)\]$/);
   if (indexed) return `${value}×${value}`;
   return String(value ?? '—');
@@ -44,6 +53,8 @@ const describeMutations = (candidate) => {
     : 'No mutation recorded for this candidate.';
   return operations.map(({ field, from, to }) => {
     if (field === 'elite') return 'elite: best design carried forward unchanged';
+    if (field === 'promotion') return `promotion round: re-trained ${from} → ${to}`;
+    if (from === undefined && typeof to !== 'boolean') return `${mutationLabel(field)}: ${mutationValue(to, field)}`;
     // On/off toggles (BatchNorm, pooling) record only the new state.
     if (from === undefined) return `${mutationLabel(field)} switched ${mutationValue(to, field)}`;
     return `${mutationLabel(field)}: ${mutationValue(from, field)} → ${mutationValue(to, field)}`;
@@ -311,6 +322,8 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, scrol
         generations: Number(search.generations),
         population: Number(search.population),
         proxy_epochs: Number(search.proxyEpochs),
+        search_space: dataset.modality === 'audio' ? 'scratch' : search.space,
+        large_backbones: Boolean(search.largeBackbones),
         dataset_dir: dataset.dataset_root,
       }));
     };
@@ -536,6 +549,22 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, scrol
               <button className="nf-loop-button nf-loop-button-accent" onClick={startSearch} disabled={!dataset || training || resnetTraining}><Play size={15} fill="currentColor" /> Start mutation search</button>
             )}
           </div>
+          <div className="nf-loop-space" role="radiogroup" aria-label="Search space">
+            <button type="button" role="radio" aria-checked={search.space === 'hybrid'} className={`nf-loop-space-option ${search.space === 'hybrid' ? 'is-active' : ''}`} disabled={searching || dataset?.modality === 'audio'} onClick={() => setSearch({ ...search, space: 'hybrid' })}>
+              <strong>Scratch + pretrained backbones</strong>
+              <span>{dataset?.modality === 'audio' ? 'Image datasets only: audio searches from scratch.' : 'From-scratch CNNs compete with ImageNet-pretrained ResNet, EfficientNet and MobileNet. The search also tunes how much to fine-tune, learning rate, resolution and augmentation. Best for accuracy.'}</span>
+            </button>
+            <button type="button" role="radio" aria-checked={search.space === 'scratch' || dataset?.modality === 'audio'} className={`nf-loop-space-option ${search.space === 'scratch' || dataset?.modality === 'audio' ? 'is-active' : ''}`} disabled={searching} onClick={() => setSearch({ ...search, space: 'scratch' })}>
+              <strong>From scratch only</strong>
+              <span>Only CNNs built from random weights. Shows what evolution finds without outside knowledge; usually far less accurate on small datasets.</span>
+            </button>
+            {search.space === 'hybrid' && dataset?.modality !== 'audio' && (
+              <label className="nf-loop-space-large">
+                <input type="checkbox" checked={search.largeBackbones} disabled={searching} onChange={(event) => setSearch({ ...search, largeBackbones: event.target.checked })} />
+                Also try large backbones (ResNet-50, ConvNeXt-Tiny, EfficientNet-V2-S). Slower, and downloads about 300 MB of weights the first time.
+              </label>
+            )}
+          </div>
 
           {/* Real-time Evolution Progress Ribbon */}
           {(searching || evaluatedCount > 0) && (
@@ -685,12 +714,21 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, scrol
                   <Layers size={13} />
                   <span>SEARCH WINNER BLUEPRINT · {champion.candidate_id?.split('-').slice(-2).join(' ')}</span>
                 </div>
-                <div className="nf-blueprint-grid">
-                  <div><span>Layers</span><strong>{champion.config.num_layers} {champion.config.block_type && champion.config.block_type !== 'plain' ? `${champion.config.block_type} ` : ''}blocks</strong></div>
-                  <div><span>Filters</span><strong>{JSON.stringify(champion.config.filters)}</strong></div>
-                  <div><span>Activation</span><strong>{champion.config.activation}</strong></div>
-                  <div><span>Params</span><strong>{formatParamCount(champion.parameters)}</strong></div>
-                </div>
+                {isPretrained(champion.config) ? (
+                  <div className="nf-blueprint-grid">
+                    <div><span>Backbone</span><strong>{backboneLabel(champion.config)} (ImageNet)</strong></div>
+                    <div><span>Fine-tunes</span><strong>{finetuneLabel(champion.config.finetune)}</strong></div>
+                    <div><span>Recipe</span><strong>{champion.config.input_size}px · lr {champion.config.learning_rate} · {champion.config.augment}</strong></div>
+                    <div><span>Params</span><strong>{formatParamCount(champion.parameters)}</strong></div>
+                  </div>
+                ) : (
+                  <div className="nf-blueprint-grid">
+                    <div><span>Layers</span><strong>{champion.config.num_layers} {champion.config.block_type && champion.config.block_type !== 'plain' ? `${champion.config.block_type} ` : ''}blocks</strong></div>
+                    <div><span>Filters</span><strong>{JSON.stringify(champion.config.filters)}</strong></div>
+                    <div><span>Activation</span><strong>{champion.config.activation}</strong></div>
+                    <div><span>Params</span><strong>{formatParamCount(champion.parameters)}</strong></div>
+                  </div>
+                )}
               </div>
             )}
 

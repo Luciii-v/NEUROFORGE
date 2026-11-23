@@ -5,7 +5,7 @@ Every model uses the same split, seed and final-training protocol
 table and saved to runs/<run_id>/benchmark.json.
 
     python scripts/run_benchmark.py "datasets/crop pest dataset" \
-        --generations 5 --population 8 --proxy-epochs 3 --epochs 40 \
+        --search-space hybrid --generations 5 --population 8 --proxy-epochs 3 --epochs 40 \
         --baselines manual_cnn efficientnet_b0 resnet18 mobilenet_v3 shufflenet_v2
 """
 
@@ -34,7 +34,12 @@ def main():
     parser.add_argument("--baseline-epochs", type=int, default=None, help="defaults to --epochs")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--baselines", nargs="*", default=["manual_cnn", "efficientnet_b0", "resnet18"])
-    parser.add_argument("--no-promote", action="store_true", help="keep the winner out of best_model_* (bundle only)")
+    parser.add_argument("--no-promote", action="store_true",
+                        help="leave the studio's active model and baseline files untouched; everything stays in runs/<run_id>/")
+    parser.add_argument("--search-space", choices=architect.SEARCH_SPACES, default="hybrid",
+                        help="hybrid: scratch CNNs and pretrained backbones compete; scratch: original from-scratch search")
+    parser.add_argument("--large-backbones", action="store_true", help="also search ResNet-50, ConvNeXt-Tiny, EfficientNet-V2-S (downloads weights once)")
+    parser.add_argument("--promote-top-k", type=int, default=2, help="re-train this many finalists for longer before choosing (0 = off)")
     args = parser.parse_args()
 
     dataset_dir = str(neuroforge_core.find_imagefolder_dataset_root(Path(args.dataset).expanduser().resolve()))
@@ -49,6 +54,9 @@ def main():
         dataset_dir=dataset_dir,
         seed=args.seed,
         output_dir=str(ROOT),
+        search_space=args.search_space,
+        large_backbones=args.large_backbones,
+        promote_top_k=args.promote_top_k,
     )
     print(f"\nSearch {search['run_id']}: winner {search['best_candidate_id']} {json.dumps(search['best_config'])}")
 
@@ -71,6 +79,7 @@ def main():
         search_history=search["history"],
     )
 
+    baseline_dir = scratch if args.no_promote else ROOT
     for key in args.baselines:
         transfer = key in TRANSFER
         out = architect.train_final_model(
@@ -78,21 +87,26 @@ def main():
             dataset_dir=dataset_dir,
             epochs=args.baseline_epochs or args.epochs,
             seed=args.seed,
-            output_weights_path=str(ROOT / f"{key}_comparison_weights.pth"),
-            output_metadata_path=str(ROOT / f"{key}_comparison_metadata.json"),
+            output_weights_path=str(baseline_dir / f"{key}_comparison_weights.pth"),
+            output_metadata_path=str(baseline_dir / f"{key}_comparison_metadata.json"),
             use_transfer_learning=transfer,
             transfer_model=key if transfer else "resnet18",
         )
-        metadata_path = ROOT / f"{key}_comparison_metadata.json"
+        metadata_path = baseline_dir / f"{key}_comparison_metadata.json"
         metadata = json.loads(metadata_path.read_text())
         metadata.update({"model_type": f"{key}_baseline", "comparison_role": f"fixed_{key}_baseline"})
         metadata_path.write_text(json.dumps(metadata, indent=2))
         results[key] = out
 
-    print(f"\n{'model':<20}{'valid acc':>10}{'valid F1':>10}{'test acc':>10}{'test F1':>10}{'best ep':>9}")
+    for out in results.values():
+        bundle_meta = json.loads((Path(out["bundle_dir"]) / "metrics.json").read_text())
+        out["parameters"] = bundle_meta.get("parameters")
+        out["pretrained"] = bundle_meta.get("family") in {"pretrained", "transfer_baseline"}
+    print(f"\n{'model':<20}{'params':>11}{'start':>11}{'valid acc':>10}{'valid F1':>10}{'test acc':>10}{'test F1':>10}{'best ep':>9}")
     for name, out in results.items():
         v, t = out["validation_metrics"], out["held_out_test_metrics"]
-        print(f"{name:<20}{v['accuracy']:>10.1f}{v['f1']:>10.1f}{t['accuracy']:>10.1f}{t['f1']:>10.1f}{out['best_epoch']:>9}")
+        start = "ImageNet" if out["pretrained"] else "scratch"
+        print(f"{name:<20}{out['parameters']:>11,}{start:>11}{v['accuracy']:>10.1f}{v['f1']:>10.1f}{t['accuracy']:>10.1f}{t['f1']:>10.1f}{out['best_epoch']:>9}")
     print(f"\ntest n={results['neuroforge_winner']['held_out_test_metrics']['sample_count']} · seed {args.seed} · {time.time() - started:.0f}s total")
 
     (scratch / "benchmark.json").write_text(json.dumps({"args": vars(args), "search_run": search["run_id"], "results": results}, indent=2, default=str))

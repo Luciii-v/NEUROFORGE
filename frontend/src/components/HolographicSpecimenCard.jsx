@@ -133,7 +133,7 @@ export default function HolographicSpecimenCard({
           <div className="relative z-10 p-3 rounded-2xl bg-black/40 border border-white/[0.06] mb-5 font-mono text-[10px] space-y-1 text-zinc-400">
             <div className="flex justify-between">
               <span className="text-zinc-500 uppercase">TOPOLOGY:</span>
-              <span className="text-zinc-300 font-semibold">{config?.num_layers || 3} Layers · GELU · BatchNorm</span>
+              <span className="text-zinc-300 font-semibold">{config?.family === 'pretrained' ? `${config.backbone} · fine-tunes ${config.finetune} · ${config.input_size}px` : `${config?.num_layers || 3} layers · ${config?.activation || 'GELU'} · BatchNorm ${config?.batch_norm === false ? 'off' : 'on'}`}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-zinc-500 uppercase">CHANNELS:</span>

@@ -491,16 +491,24 @@ def get_model_comparison():
             "note": note,
         }
 
+    active_config = (active["metadata"] or {}).get("trained_config") or {}
+    if neuroforge_core.is_pretrained_config(active_config):
+        pick_kind = f"evolved {neuroforge_core.backbone_label(active_config)}, fine-tuned ({active_config.get('finetune')})"
+    else:
+        pick_kind = "evolved DynamicCNN, from scratch"
     rows.append(row_for(
-        "dynamic_cnn", "NEUROFORGE winner", "evolved DynamicCNN", active["metadata"],
-        "Architecture selected by mutation search on validation, then fully trained.", active["ready"],
+        "dynamic_cnn", "NEUROFORGE pick", pick_kind, active["metadata"],
+        "Design and training recipe selected by the mutation search on validation, then fully trained.", active["ready"],
     ))
+    rows[-1]["family"] = "pretrained" if neuroforge_core.is_pretrained_config(active_config) else "scratch"
+    rows[-1]["pretrained"] = rows[-1]["family"] == "pretrained"
 
     for model_key, spec in BASELINE_SPECS.items():
         weights_path, metadata_path = _baseline_paths(model_key)
         meta = load_json(metadata_path) or {}
         ready = bool(weights_path.exists() and meta.get("training_complete"))
         rows.append(row_for(model_key, spec["name"], spec["kind"], meta, spec["note"], ready))
+        rows[-1]["pretrained"] = spec["transfer"]
 
     # The proxy-search baseline is a different (shorter) budget; report it separately.
     proxy_baseline = load_json(MANUAL_BASELINE_PATH)
@@ -677,7 +685,7 @@ def run_transfer_training(req: BaselineTrainRequest):
 def compute_gradcam_overlay(model, input_tensor, target_class_idx: int, target_size: tuple = (256, 256)) -> Optional[str]:
     """Grad-CAM on the last convolution; returns a turbo-coloured RGBA PNG data URL."""
     last_conv = None
-    for module in getattr(model, "features", torch.nn.Sequential()).modules():
+    for module in model.modules():
         if isinstance(module, torch.nn.Conv2d):
             last_conv = module
     if last_conv is None:
@@ -777,7 +785,7 @@ def _predict(contents: bytes, filename: str):
             except (UnidentifiedImageError, Image.DecompressionBombError, OSError) as image_error:
                 raise HTTPException(status_code=400, detail=f"Could not read the image: {image_error}")
             model = _load_active_model(config, num_classes, dataset_dir)
-            transform = neuroforge_core._image_transform(dataset_dir=dataset_dir, train=False, image_size=neuroforge_core.input_size_for(config))
+            transform = neuroforge_core.inference_transform(config, dataset_dir)
             input_tensor = transform(image).unsqueeze(0).to(neuroforge_core.device)
             with torch.no_grad():
                 probs = torch.softmax(model(input_tensor), dim=1)[0].cpu().numpy()
@@ -863,6 +871,9 @@ async def websocket_search(websocket: WebSocket):
         generations = int(init_data.get("generations", 3))
         population = int(init_data.get("population", 4))
         proxy_epochs = int(init_data.get("proxy_epochs", 2))
+        search_space = init_data.get("search_space", "hybrid")
+        large_backbones = bool(init_data.get("large_backbones", False))
+        promote_top_k = int(init_data.get("promote_top_k", 2))
         dataset_dir = _active_dataset_dir()
         if not dataset_dir:
             await websocket.send_json({"type": "error", "message": "Mount a dataset before starting a search."})
@@ -870,11 +881,14 @@ async def websocket_search(websocket: WebSocket):
         if not (1 <= generations <= 20 and 2 <= population <= 24 and 1 <= proxy_epochs <= 5):
             await websocket.send_json({"type": "error", "message": "Budget out of range: generations 1–20, population 2–24, proxy epochs 1–5."})
             return
+        if search_space not in architect.SEARCH_SPACES or not 0 <= promote_top_k <= 5:
+            await websocket.send_json({"type": "error", "message": f"search_space must be one of {', '.join(architect.SEARCH_SPACES)}; promote_top_k 0–5."})
+            return
 
         job_state.update({"kind": "search", "label": f"Search {generations}×{population}", "started_at": time.time(), "progress": [], "result": None, "error": None})
         await websocket.send_json({
             "type": "started",
-            "config": {"generations": generations, "population": population, "proxy_epochs": proxy_epochs},
+            "config": {"generations": generations, "population": population, "proxy_epochs": proxy_epochs, "search_space": search_space, "large_backbones": large_backbones, "promote_top_k": promote_top_k},
             "evaluation_split": "valid",
         })
         listener = asyncio.create_task(listen_for_stop())
@@ -895,6 +909,9 @@ async def websocket_search(websocket: WebSocket):
             progress_callback=on_candidate,
             generation_callback=on_generation,
             should_stop=stop_event.is_set,
+            search_space=search_space,
+            large_backbones=large_backbones,
+            promote_top_k=promote_top_k,
         ))
         job_state["result"] = {"run_id": result["run_id"], "best_candidate_id": result["best_candidate_id"]}
         await websocket.send_json({

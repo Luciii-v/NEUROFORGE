@@ -15,10 +15,11 @@ function LayerGlyph({ config, x, y, color }) {
   return (
     <g transform={`translate(${x},${y})`}>
       {filters.map((f, i) => {
-        const h = 6 + (Math.log2(f) - 4) * 4.5; // 16 -> 6px, 128 -> 19.5px
+        const h = Math.min(22, 6 + (Math.log2(f) - 4) * 4.5); // 16 -> 6px, 128 -> 19.5px; backbone stages clamp at 22px
         return (
-          <rect key={i} x={i * 7} y={(22 - h) / 2} width={5} height={h} rx={1} style={{ fill: color }}
-            opacity={block === 'depthwise' ? 0.65 : 1} />
+          <rect key={i} x={i * 7} y={(22 - h) / 2} width={5} height={h} rx={1}
+            opacity={block === 'depthwise' ? 0.65 : 1} strokeDasharray={config?.family === 'pretrained' ? '2 1' : undefined}
+            style={{ fill: color, stroke: config?.family === 'pretrained' ? color : undefined }} />
         );
       })}
       {block === 'residual' && filters.length > 1 && (

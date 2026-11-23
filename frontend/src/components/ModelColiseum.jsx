@@ -17,14 +17,15 @@ import {
   Filter, 
   CheckCircle2,
   TrendingUp,
-  Award
+  Award,
+  Scale
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import soundEngine from '../utils/soundEngine';
 
 // Visual identity per contender. Every number comes from /api/comparison.
 const STYLES = {
-  dynamic_cnn: { name: 'NEUROFORGE Champion', tag: 'MUTATION WINNER', badge: 'CHAMPION', category: 'edge',
+  dynamic_cnn: { name: 'NEUROFORGE pick', tag: 'MUTATION SEARCH', badge: 'NEUROFORGE', category: 'edge',
     badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40 shadow-[0_0_12px_rgba(16,185,129,0.3)]',
     gradient: 'from-emerald-400 via-cyan-400 to-lime-300', trackBorder: 'border-emerald-500/40' },
   mobilenet_v3: { name: 'MobileNet-V3 Small', tag: 'GOOGLE EDGE STANDARD', badge: 'MOBILE AI', category: 'edge',
@@ -54,6 +55,7 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
       const latency = row.latency_ms ? Number(row.latency_ms.toFixed(2)) : null;
       return {
         ...STYLES[row.id],
+        ...(row.id === 'dynamic_cnn' ? { tag: row.family === 'pretrained' ? 'EVOLVED · FINE-TUNED BACKBONE' : 'EVOLVED · FROM SCRATCH' } : {}),
         id: row.id,
         architecture: row.kind,
         accuracy,
@@ -66,20 +68,27 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
         accelExp: 0.8 + (1 - accuracy / 100) * 0.8,
         efficiencyQuotient: ((accuracy / (row.parameters || 1)) * 100000).toFixed(1),
         insight: row.note,
-        isChampion: row.id === 'dynamic_cnn',
+        isNeuroforge: row.id === 'dynamic_cnn',
+        pretrained: Boolean(row.pretrained),
       };
     });
   const notRun = models.filter((row) => row.status !== 'ready' && STYLES[row.id]).map((row) => STYLES[row.id].name);
   const leader = baseModels.reduce((best, m) => (!best || m.accuracy > best.accuracy ? m : best), null);
-  const champion = baseModels.find((m) => m.isChampion);
+  const pick = baseModels.find((m) => m.isNeuroforge);
+  // Size ratio to the NEUROFORGE pick (1 = identical weight count).
+  const sizeRatio = (m) => (pick ? Math.max(m.paramNum, pick.paramNum) / Math.min(m.paramNum, pick.paramNum) : Infinity);
+  const sizeTwin = pick ? baseModels.find((m) => m.id !== pick.id && sizeRatio(m) < 1.01) : null;
   const efficiencyLeader = baseModels.reduce((best, m) => (!best || Number(m.efficiencyQuotient) > Number(best.efficiencyQuotient) ? m : best), null);
 
   // Filtered model list
   const filteredModels = baseModels.filter((m) => {
     if (filter === 'edge') return m.category === 'edge' || m.id === 'dynamic_cnn';
     if (filter === 'heavy') return m.category === 'heavy' || m.id === 'dynamic_cnn';
+    if (filter === 'same') return !pick || sizeRatio(m) <= 3;
     return true;
   });
+  // The trophy goes to the most accurate model among those on screen.
+  const shownLeader = filteredModels.reduce((best, m) => (!best || m.accuracy > best.accuracy ? m : best), null);
 
   // Track progress mapping: modelId -> 0..100
   const [raceProgress, setRaceProgress] = useState(
@@ -149,7 +158,7 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
             The Multi-Model Showdown
           </h3>
           <p className="font-mono text-xs text-zinc-400 mt-1">
-            NEUROFORGE champion against {Math.max(0, baseModels.length - 1)} trained baselines on {datasetName}. Test split, same protocol for every model.
+            NEUROFORGE's pick against {Math.max(0, baseModels.length - 1)} trained baselines on {datasetName}. Test split, same protocol for every model. The trophy goes to the most accurate model.
           </p>
         </div>
 
@@ -169,6 +178,21 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
               }`}
             >
               ALL {baseModels.length}
+            </button>
+            <button
+              onClick={() => {
+                soundEngine.tick(1300, 0.01);
+                setFilter('same');
+              }}
+              title="Only models within 3x of the NEUROFORGE pick's parameter count"
+              className={`px-3 py-1.5 rounded-lg flex items-center gap-1 transition-all ${
+                filter === 'same'
+                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/30 font-semibold'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Scale size={12} />
+              <span>SAME SIZE</span>
             </button>
             <button
               onClick={() => {
@@ -223,6 +247,24 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
         </div>
       </div>
 
+      {pick && sizeTwin && (
+        <div className="mb-4 p-3.5 rounded-xl bg-cyan-500/10 border border-cyan-400/30 font-mono text-xs text-cyan-100 flex items-start gap-2.5">
+          <Scale size={15} className="text-cyan-300 shrink-0 mt-0.5" />
+          <span>
+            Equal-size match: the NEUROFORGE pick and {sizeTwin.name} have exactly the same {sizeTwin.params} weights.{' '}
+            {pick.accuracy >= sizeTwin.accuracy
+              ? `The pick scores ${(pick.accuracy - sizeTwin.accuracy).toFixed(1)} points higher (${pick.accuracy}% vs ${sizeTwin.accuracy}%).`
+              : `The pick scores ${(sizeTwin.accuracy - pick.accuracy).toFixed(1)} points lower (${pick.accuracy}% vs ${sizeTwin.accuracy}%).`}{' '}
+            Same network and size: the difference is the training recipe NEUROFORGE evolved.
+          </span>
+        </div>
+      )}
+      {filter === 'same' && pick && (
+        <p className="mb-4 font-mono text-[11px] text-zinc-400">
+          Weight class of the NEUROFORGE pick: models within 3× of its {pick.params} weights. {baseModels.length - filteredModels.length > 0 ? `${baseModels.length - filteredModels.length} model${baseModels.length - filteredModels.length === 1 ? '' : 's'} outside that range ${baseModels.length - filteredModels.length === 1 ? 'is' : 'are'} hidden.` : 'Every trained model is in range.'}
+        </p>
+      )}
+
       {/* PARETO FRONTIER SPECIAL VIEW */}
       {filter === 'pareto' ? (
         <div className="mb-8 p-6 rounded-2xl bg-gradient-to-b from-amber-950/20 to-black/60 border border-amber-500/30 space-y-4">
@@ -264,7 +306,7 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
                         <span className="text-zinc-400 font-mono">{m.params} params</span>
                         <span className="text-zinc-300 font-mono font-semibold">{m.accuracy}% Acc</span>
                         <span className={`font-bold font-mono px-2 py-0.5 rounded ${
-                          m.isChampion ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 text-sm' : 'text-amber-400'
+                          m.isNeuroforge ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 text-sm' : 'text-amber-400'
                         }`}>
                           {m.efficiencyQuotient} Score
                         </span>
@@ -274,7 +316,7 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
                     <div className="w-full h-2 rounded-full bg-black/60 overflow-hidden p-0.5 border border-white/5">
                       <div
                         className={`h-full rounded-full transition-all duration-500 ${
-                          m.isChampion ? 'bg-gradient-to-r from-cyan-400 via-emerald-400 to-lime-300 shadow-[0_0_12px_#00f5a0]' : 'bg-gradient-to-r from-amber-500 to-orange-400'
+                          m.isNeuroforge ? 'bg-gradient-to-r from-cyan-400 via-emerald-400 to-lime-300 shadow-[0_0_12px_#00f5a0]' : 'bg-gradient-to-r from-amber-500 to-orange-400'
                         }`}
                         style={{ width: `${barWidth}%` }}
                       />
@@ -311,16 +353,19 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
                 <div key={m.id} className="space-y-1.5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between font-mono text-xs gap-1">
                     <div className="flex items-center gap-2 text-white">
-                      {m.isChampion ? (
+                      {m.id === shownLeader?.id ? (
                         <Trophy size={14} className="text-emerald-400 animate-pulse" />
                       ) : (
                         <Cpu size={14} className="text-zinc-500" />
                       )}
-                      <span className={m.isChampion ? 'font-bold text-emerald-300' : 'text-zinc-200'}>
+                      <span className={m.isNeuroforge ? 'font-bold text-emerald-300' : 'text-zinc-200'}>
                         {m.name}
                       </span>
                       <span className={`text-[9px] px-2 py-0.5 rounded-full border ${m.badgeClass}`}>
                         {m.accuracy}% ACC
+                      </span>
+                      <span className="text-[9px] px-1.5 py-0.5 rounded border border-white/10 text-zinc-400" title={m.pretrained ? 'Starts from ImageNet weights' : 'Starts from random weights'}>
+                        {m.pretrained ? 'PRETRAINED' : 'FROM SCRATCH'}
                       </span>
                       <span className="text-[10px] text-zinc-500 hidden md:inline">
                         ({m.params})
@@ -331,7 +376,7 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
                       <span className="text-zinc-400 font-mono">
                         {spd} <span className="text-[9px] text-zinc-500">samples/sec</span>
                       </span>
-                      <span className={m.isChampion ? 'text-emerald-400 font-bold' : 'text-zinc-400'}>
+                      <span className={m.isNeuroforge ? 'text-emerald-400 font-bold' : 'text-zinc-400'}>
                         {m.latency}ms / sample
                       </span>
                     </div>
@@ -340,7 +385,7 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
                   <div className={`w-full h-3 rounded-full bg-white/5 overflow-hidden p-0.5 border ${m.trackBorder}`}>
                     <div
                       className={`h-full rounded-full bg-gradient-to-r ${m.gradient} transition-all duration-75 ${
-                        m.isChampion ? 'shadow-[0_0_14px_#00f5a0]' : 'opacity-85'
+                        m.isNeuroforge ? 'shadow-[0_0_14px_#00f5a0]' : 'opacity-85'
                       }`}
                       style={{ width: `${prog}%` }}
                     />
@@ -359,7 +404,7 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
             >
               <div className="flex items-center gap-2 text-emerald-300 font-bold">
                 <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
-                <span>Winner: {leader?.name} at {leader?.accuracy}% test accuracy{champion && leader && leader.id !== champion.id ? ` (NEUROFORGE champion: ${champion.accuracy}%)` : ''}</span>
+                <span>Winner: {leader?.name} at {leader?.accuracy}% test accuracy{pick && leader && leader.id !== pick.id ? ` (NEUROFORGE pick: ${pick.accuracy}%)` : pick && leader?.id === pick.id ? ' (NEUROFORGE pick)' : ''}</span>
               </div>
               <div className="text-[11px] text-zinc-400">
                 Throughput: <strong className="text-cyan-300">{leader?.baseThroughput || '—'} samples/sec</strong> on this machine
@@ -389,14 +434,14 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
           <div
             key={m.id}
             className={`p-5 rounded-2xl relative overflow-hidden transition-all duration-200 ${
-              m.isChampion
+              m.isNeuroforge
                 ? 'bg-gradient-to-b from-emerald-950/40 via-cyan-950/20 to-transparent border border-emerald-400/40 shadow-[0_0_20px_rgba(0,245,160,0.12)]'
                 : 'bg-white/[0.02] border border-white/[0.06] hover:border-white/[0.12]'
             }`}
           >
             <div className="flex items-center justify-between mb-2.5 font-mono text-[10px] uppercase tracking-widest font-bold">
-              <span className={m.isChampion ? 'text-emerald-400' : 'text-zinc-400'}>{m.tag}</span>
-              <span className={`w-2 h-2 rounded-full ${m.isChampion ? 'bg-emerald-400 shadow-[0_0_8px_#10b981]' : 'bg-zinc-600'}`} />
+              <span className={m.isNeuroforge ? 'text-emerald-400' : 'text-zinc-400'}>{m.tag}</span>
+              <span className={`w-2 h-2 rounded-full ${m.isNeuroforge ? 'bg-emerald-400 shadow-[0_0_8px_#10b981]' : 'bg-zinc-600'}`} />
             </div>
 
             <h4 className="font-sans text-base md:text-lg font-bold text-white mb-0.5">{m.name}</h4>
@@ -405,7 +450,7 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
             <div className="space-y-2 font-mono text-xs border-t border-white/[0.06] pt-3">
               <div className="flex justify-between text-zinc-300">
                 <span>Test Accuracy:</span>
-                <strong className={m.isChampion ? 'text-emerald-400 font-bold text-sm' : 'text-zinc-200 font-bold text-sm'}>
+                <strong className={m.isNeuroforge ? 'text-emerald-400 font-bold text-sm' : 'text-zinc-200 font-bold text-sm'}>
                   {m.accuracy}%
                 </strong>
               </div>
@@ -423,14 +468,14 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
               </div>
               <div className="flex justify-between text-zinc-400">
                 <span>Efficiency Quotient:</span>
-                <strong className={m.isChampion ? 'text-amber-300 font-bold' : 'text-zinc-400'}>
+                <strong className={m.isNeuroforge ? 'text-amber-300 font-bold' : 'text-zinc-400'}>
                   {m.efficiencyQuotient}
                 </strong>
               </div>
             </div>
 
             <div className={`mt-3.5 pt-2.5 border-t text-[10px] font-mono ${
-              m.isChampion ? 'border-emerald-500/20 text-emerald-300/80' : 'border-white/[0.06] text-zinc-500'
+              m.isNeuroforge ? 'border-emerald-500/20 text-emerald-300/80' : 'border-white/[0.06] text-zinc-500'
             }`}>
               {m.insight}
             </div>

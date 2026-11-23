@@ -36,9 +36,27 @@ export const datasetName = (meta) => {
   return root.split('/').filter(Boolean).pop() || 'dataset';
 };
 
+export const BACKBONE_LABELS = {
+  resnet18: 'ResNet-18',
+  efficientnet_b0: 'EfficientNet-B0',
+  mobilenet_v3_small: 'MobileNet-V3 Small',
+  resnet50: 'ResNet-50',
+  convnext_tiny: 'ConvNeXt-Tiny',
+  efficientnet_v2_s: 'EfficientNet-V2-S',
+};
+
+const FINETUNE_LABELS = { head: 'new head only', last: 'head + last stage', full: 'whole network' };
+
+export const isPretrained = (config) => config?.family === 'pretrained';
+
+export const backboneLabel = (config) => BACKBONE_LABELS[config?.backbone] || config?.backbone || 'pretrained backbone';
+
+export const finetuneLabel = (value) => FINETUNE_LABELS[value] || value;
+
 /** Human description of one mutation operation. */
 export function describeOperation(op) {
   if (op.field === 'elite') return ['Elite', 'copied unchanged'];
+  if (op.field === 'promotion') return ['Promotion round', `re-trained: ${op.from} → ${op.to}`];
   const label = op.field
     .replace(/^filters\[(\d+)\]$/, (_, i) => `Layer ${Number(i) + 1} filters`)
     .replace(/^kernel_sizes\[(\d+)\]$/, (_, i) => `Layer ${Number(i) + 1} kernel`)
@@ -48,13 +66,26 @@ export function describeOperation(op) {
     .replace('batch_norm', 'BatchNorm')
     .replace('activation', 'Activation')
     .replace('dropout', 'Dropout')
-    .replace('pooling', 'Pooling');
-  const change = 'from' in op ? `${op.from} → ${op.to}` : `now ${op.to ? 'on' : 'off'}`;
+    .replace('pooling', 'Pooling')
+    .replace('family', 'Model family')
+    .replace('backbone', 'Backbone')
+    .replace('finetune', 'Fine-tuning')
+    .replace('learning_rate', 'Learning rate')
+    .replace('augment', 'Augmentation')
+    .replace('label_smoothing', 'Label smoothing');
+  const show = (value) => (op.field === 'backbone' ? BACKBONE_LABELS[value] || value : op.field === 'finetune' ? finetuneLabel(value) : value);
+  let change;
+  if ('from' in op) change = `${show(op.from)} → ${show(op.to)}`;
+  else if (typeof op.to === 'boolean') change = `now ${op.to ? 'on' : 'off'}`;
+  else change = `→ ${show(op.to)}`;
   return [label, change];
 }
 
 export function describeConfig(config) {
   if (!config) return '';
+  if (isPretrained(config)) {
+    return `${backboneLabel(config)} (ImageNet-pretrained), fine-tunes ${finetuneLabel(config.finetune)}, ${config.input_size}px input, lr ${config.learning_rate}`;
+  }
   const block = config.block_type && config.block_type !== 'plain' ? `${config.block_type} ` : '';
   return `${config.num_layers}-layer ${block}CNN, ${config.activation}, ${config.input_size || 64}px input`;
 }

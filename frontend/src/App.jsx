@@ -286,6 +286,7 @@ export default function App() {
     : 'no dataset';
   const leader = (comparison?.models || []).filter((m) => m.status === 'ready' && m.metrics)
     .reduce((best, m) => (!best || m.metrics.accuracy > best.metrics.accuracy ? m : best), null);
+  const pickIsPretrained = (comparison?.models || []).some((m) => m.id === 'dynamic_cnn' && m.family === 'pretrained');
   const generationData = useMemo(() => {
     const byGeneration = new Map();
     history.forEach((item) => {
@@ -339,23 +340,24 @@ export default function App() {
   }, []);
 
   const cfg = checkpoint.config || {};
-  const inputSize = cfg.input_size || 64;
-  const pyTorchInferenceCode = `# NEUROFORGE champion inference (download the model bundle from the export bench)
+  const pretrainedPick = cfg.family === 'pretrained';
+  const inputSize = cfg.input_size || (pretrainedPick ? 224 : 64);
+  const pyTorchInferenceCode = `# NEUROFORGE pick inference (download the model bundle from the export bench)
 import json, torch
 from PIL import Image
 import torchvision.transforms as T
-from neuroforge_core import DynamicCNN   # rebuilds the exact evolved topology
+from neuroforge_core import _build_model, inference_transform   # rebuilds the exact selected model + preprocessing
 
 bundle = "path/to/unzipped-bundle"
-config = json.load(open(f"{bundle}/config.json"))   # ${cfg.num_layers || '?'} layers, filters ${JSON.stringify(cfg.filters || [])}, ${cfg.block_type || 'plain'} blocks
+config = json.load(open(f"{bundle}/config.json"))   # ${pretrainedPick ? `${cfg.backbone} backbone, fine-tunes ${cfg.finetune}, ${inputSize}px` : `${cfg.num_layers || '?'} layers, filters ${JSON.stringify(cfg.filters || [])}, ${cfg.block_type || 'plain'} blocks`}
 labels = json.load(open(f"{bundle}/labels.json"))
 
 device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
-model = DynamicCNN(config, num_classes=len(labels))
+model = _build_model(config, num_classes=len(labels))   # no download: the bundle holds every weight
 model.load_state_dict(torch.load(f"{bundle}/weights.pth", map_location=device))
 model.to(device).eval()
 
-prep = T.Compose([T.Resize((${inputSize}, ${inputSize})), T.ToTensor(), T.Normalize([0.5] * 3, [0.5] * 3)])
+prep = inference_transform(config)   # ${pretrainedPick ? `resize ${Math.round(inputSize * 256 / 224)}, centre-crop ${inputSize}, ImageNet mean/std` : `resize ${inputSize}x${inputSize}, mean/std 0.5`}
 x = prep(Image.open("sample.jpg").convert("RGB")).unsqueeze(0).to(device)
 probs = model(x).softmax(dim=1)[0]
 print(labels[int(probs.argmax())], f"{float(probs.max()):.1%}")
@@ -506,7 +508,9 @@ print(labels[int(probs.argmax())], f"{float(probs.max()):.1%}")
             </div>
             <p className="nf-chapter-copy">
               Every model is scored once on the same sealed test split ({metrics.sample_count || '—'} images).
-              {leader && leader.id !== 'dynamic_cnn' ? ` ${leader.label} leads: pretrained on 1.2M photos, it needs far less data than a CNN evolved from scratch.` : ''}
+              {leader && leader.id !== 'dynamic_cnn' && !pickIsPretrained ? ` ${leader.label} leads: pretrained on 1.2M photos, it needs far less data than a CNN evolved from scratch. Run a search with pretrained backbones to let NEUROFORGE pick one.` : ''}
+              {leader && leader.id !== 'dynamic_cnn' && pickIsPretrained ? ` ${leader.label} leads on test; NEUROFORGE chose its pick on validation, so small test gaps are expected.` : ''}
+              {leader && leader.id === 'dynamic_cnn' ? ' NEUROFORGE\'s pick leads: the search chose its backbone and training recipe on validation.' : ''}
             </p>
           </div>
           <ModelColiseum models={comparison?.models || []} datasetName={datasetLabel} compact />

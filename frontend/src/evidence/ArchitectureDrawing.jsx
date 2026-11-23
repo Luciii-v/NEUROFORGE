@@ -1,4 +1,4 @@
-/** Technical drawing of a DynamicCNN config: input -> conv blocks -> pooling -> linear head. */
+/** Technical drawing of a config: input -> conv blocks (or a pretrained backbone's stages) -> pooling -> linear head. */
 export default function ArchitectureDrawing({ config, numClasses, height = 132 }) {
   if (!config?.filters) return null;
   const layers = config.filters.map((f, i) => ({ filters: f, kernel: config.kernel_sizes[i] }));
@@ -7,7 +7,7 @@ export default function ArchitectureDrawing({ config, numClasses, height = 132 }
   const unit = 24;
   const gap = 18;
   const blockW = (k) => (k === 5 ? 30 : 22);
-  const blockH = (f) => 26 + (Math.log2(f) - 4) * 18;
+  const blockH = (f) => Math.min(height - 34, 26 + (Math.log2(f) - 4) * 18); // backbone stages (up to 2048) stay inside the frame
   const widths = [unit, ...layers.map((l) => blockW(l.kernel)), 18, 22];
   const total = widths.reduce((a, b) => a + b, 0) + gap * (widths.length - 1);
   const mid = height / 2 - 6;

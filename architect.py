@@ -40,10 +40,90 @@ INPUT_SIZE_CHOICES = [64, 96, 128]
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 RUNS_DIR = os.path.join(PROJECT_ROOT, "runs")
 
+# "scratch": only DynamicCNNs from random weights (the original search).
+# "hybrid":  DynamicCNNs and ImageNet-pretrained backbones compete in one population.
+SEARCH_SPACES = ("scratch", "hybrid")
+FAMILY_SWITCH_TO_PRETRAINED = 0.10
+FAMILY_SWITCH_TO_SCRATCH = 0.05
 
-def mutate_config(base_config, rng=None, return_operations=False, modality="image"):
-    """Make small, traceable changes to one parent architecture."""
+
+def backbone_choices(large_backbones=False):
+    return [name for name, spec in neuroforge_core.PRETRAINED_BACKBONES.items() if large_backbones or not spec["large"]]
+
+
+def pretrained_seeds(large_backbones=False):
+    """Generation-1 starting points: one sensible recipe per backbone family, cheapest first."""
+    pc = neuroforge_core.pretrained_config
+    seeds = [
+        pc("resnet18", finetune="last", learning_rate=0.001),
+        pc("efficientnet_b0", finetune="last", learning_rate=0.001),
+        pc("mobilenet_v3_small", finetune="full", learning_rate=0.003),
+        pc("resnet18", finetune="head", learning_rate=0.003, label_smoothing=0.0),
+    ]
+    if large_backbones:
+        seeds = [pc("convnext_tiny", finetune="last", learning_rate=0.001), pc("resnet50", finetune="last", learning_rate=0.001)] + seeds
+    return seeds
+
+
+def _choose_other(rng, choices, current):
+    options = [value for value in choices if value != current]
+    return rng.choice(options) if options else current
+
+
+def _mutate_pretrained(base_config, rng, large_backbones=False):
+    """Mutate a pretrained candidate's backbone and training-recipe genes."""
+    core = neuroforge_core
+    genes = {key: base_config[key] for key in ("backbone", "finetune", "input_size", "learning_rate", "augment", "label_smoothing", "dropout")}
+    operations = []
+
+    def change(field, value):
+        if value != genes[field]:
+            operations.append({"field": field, "from": genes[field], "to": value})
+            genes[field] = value
+
+    if rng.random() < 0.2:
+        change("backbone", _choose_other(rng, backbone_choices(large_backbones), genes["backbone"]))
+    if rng.random() < 0.3:
+        change("finetune", _choose_other(rng, core.FINETUNE_CHOICES, genes["finetune"]))
+    if rng.random() < 0.3:
+        change("learning_rate", _choose_other(rng, core.PRETRAINED_LEARNING_RATES, genes["learning_rate"]))
+    if rng.random() < 0.2:
+        change("input_size", _choose_other(rng, core.PRETRAINED_INPUT_SIZES, genes["input_size"]))
+    if rng.random() < 0.15:
+        change("augment", _choose_other(rng, core.AUGMENT_CHOICES, genes["augment"]))
+    if rng.random() < 0.15:
+        change("label_smoothing", _choose_other(rng, core.LABEL_SMOOTHING_CHOICES, genes["label_smoothing"]))
+    if rng.random() < 0.2:
+        change("dropout", _choose_other(rng, [0.0, 0.1, 0.2, 0.3], genes["dropout"]))
+    if not operations:
+        change("learning_rate", _choose_other(rng, core.PRETRAINED_LEARNING_RATES, genes["learning_rate"]))
+    return core.pretrained_config(**genes), operations
+
+
+def mutate_config(base_config, rng=None, return_operations=False, modality="image", search_space="scratch", large_backbones=False):
+    """Make small, traceable changes to one parent architecture.
+
+    In the hybrid search space a child can also switch family: a scratch CNN can
+    become a pretrained backbone and vice versa, recorded as a ``family`` edit.
+    """
     rng = rng or random
+    hybrid = search_space == "hybrid" and modality == "image"
+
+    if neuroforge_core.is_pretrained_config(base_config):
+        if hybrid and rng.random() < FAMILY_SWITCH_TO_SCRATCH:
+            new_config = copy.deepcopy(DEFAULT_CONFIG)
+            operations = [{"field": "family", "from": "pretrained", "to": "scratch"}]
+        else:
+            new_config, operations = _mutate_pretrained(base_config, rng, large_backbones)
+        neuroforge_core.validate_config(new_config)
+        return (new_config, operations) if return_operations else new_config
+
+    if hybrid and rng.random() < FAMILY_SWITCH_TO_PRETRAINED:
+        new_config = copy.deepcopy(rng.choice(pretrained_seeds(large_backbones)))
+        operations = [{"field": "family", "from": "scratch", "to": "pretrained"}, {"field": "backbone", "to": new_config["backbone"]}]
+        neuroforge_core.validate_config(new_config)
+        return (new_config, operations) if return_operations else new_config
+
     new_config = copy.deepcopy(base_config)
     operations = []
 
@@ -143,18 +223,28 @@ def _read_json(path, default=None):
         return default
 
 
+def _size_penalty(parameters):
+    """One point per 10x model size above 100k weights.
+
+    The old linear penalty (params / 1e6) cost a 25M-weight backbone 25 points,
+    so the search could never pick one however accurate it was. On a log scale
+    a 10x bigger model must buy at least ~1 point of accuracy/F1 to win.
+    """
+    return max(0.0, math.log10(max(parameters, 1)) - 5)
+
+
 def _fitness(metrics):
-    """V1 multi-metric objective on VALIDATION metrics (percentages)."""
+    """V2 multi-metric objective on VALIDATION metrics (percentages)."""
     return (
         0.45 * metrics["accuracy"]
         + 0.25 * metrics["precision"]
         + 0.30 * metrics["f1"]
-        - metrics["parameters"] / 1_000_000
+        - _size_penalty(metrics["parameters"])
         - metrics["inference_latency_per_sample_seconds"] * 100
     )
 
 
-OBJECTIVE = "0.45*accuracy + 0.25*precision + 0.30*f1 - params/1e6 - latency_per_sample*100 (validation split)"
+OBJECTIVE = "0.45*accuracy + 0.25*precision + 0.30*f1 - max(0, log10(params) - 5) - latency_per_sample*100 (validation split)"
 
 
 def run_architect_search(
@@ -169,6 +259,10 @@ def run_architect_search(
     output_dir=".",
     runs_dir=None,
     should_stop=None,
+    search_space="hybrid",
+    large_backbones=False,
+    promote_top_k=2,
+    promote_epochs=None,
 ):
     """Run mutation-based NAS and persist an auditable search history.
 
@@ -176,11 +270,22 @@ def run_architect_search(
     baseline are mirrored into ``output_dir`` for the UI, but the active model
     files (best_model_*) are never touched: a search must not invalidate the
     checkpoint that live inference is serving.
+
+    ``search_space="hybrid"`` lets pretrained backbones compete with scratch
+    CNNs (image data only). After the last generation, the ``promote_top_k``
+    best distinct designs are re-trained for ``promote_epochs`` (default: twice
+    the proxy budget) and the winner is chosen from that promotion round, so a
+    fast starter cannot win on a 2-epoch sprint alone.
     """
     if generations < 1 or population_size < 2:
         raise ValueError("generations must be >= 1 and population_size must be >= 2")
     if proxy_epochs < 1 or proxy_epochs > 5:
         raise ValueError("proxy_epochs must be between 1 and 5")
+    if search_space not in SEARCH_SPACES:
+        raise ValueError(f"search_space must be one of {', '.join(SEARCH_SPACES)}")
+    promote_epochs = promote_epochs or min(10, proxy_epochs * 2)
+    if promote_top_k < 0 or not 1 <= promote_epochs <= 10:
+        raise ValueError("promote_top_k must be >= 0 and promote_epochs between 1 and 10")
 
     neuroforge_core.set_random_seed(seed)
     rng = random.Random(seed)
@@ -191,6 +296,9 @@ def run_architect_search(
 
     dataset_metadata = neuroforge_core.get_dataset_metadata(dataset_dir)
     modality = dataset_metadata.get("modality", "image")
+    if modality != "image":
+        search_space = "scratch"  # pretrained backbones are ImageNet image models
+    mutation_options = {"modality": modality, "search_space": search_space, "large_backbones": large_backbones}
     split_indices = neuroforge_core.get_dataset_split_metadata(dataset_dir, seed=seed) if dataset_dir else None
     _write_json(os.path.join(run_dir, "split_manifest.json"), split_indices or {"strategy": "cifar10_official_test_plus_5k_valid", "seed": seed})
 
@@ -235,8 +343,14 @@ def run_architect_search(
 
         if generation == 1:
             candidates = [{"config": copy.deepcopy(DEFAULT_CONFIG), "parent_id": None, "operations": []}]
+            seeds = pretrained_seeds(large_backbones) if search_space == "hybrid" else []
+            # Half the first population starts from pretrained backbones; the rest are mutations.
+            for seed_config in seeds[:max(0, population_size // 2)]:
+                candidates.append({"config": copy.deepcopy(seed_config), "parent_id": None, "operations": [{"field": "family", "to": "pretrained"}, {"field": "backbone", "to": seed_config["backbone"]}]})
+            origins = [DEFAULT_CONFIG] + seeds
             while len(candidates) < population_size:
-                child, operations = mutate_config(DEFAULT_CONFIG, rng=rng, return_operations=True, modality=modality)
+                origin = origins[(len(candidates)) % len(origins)]
+                child, operations = mutate_config(origin, rng=rng, return_operations=True, **mutation_options)
                 candidates.append({"config": child, "parent_id": None, "operations": operations})
         else:
             ranked_parents = sorted(previous_generation, key=lambda item: item["score"], reverse=True)
@@ -248,7 +362,7 @@ def run_architect_search(
             }]
             while len(candidates) < population_size:
                 parent = rng.choice(parent_pool)
-                child, operations = mutate_config(parent["config"], rng=rng, return_operations=True, modality=modality)
+                child, operations = mutate_config(parent["config"], rng=rng, return_operations=True, **mutation_options)
                 candidates.append({"config": child, "parent_id": parent["candidate_id"], "operations": operations})
 
         generation_results = []
@@ -320,6 +434,68 @@ def run_architect_search(
     if best_result is None:
         raise RuntimeError("Search was stopped before any candidate was evaluated")
 
+    # Promotion round (multi-fidelity): re-train the best distinct designs for
+    # longer and pick the winner from these longer, fairer evaluations.
+    promoted = []
+    if promote_top_k and not stopped_early:
+        finalists, seen = [], set()
+        for item in sorted(history, key=lambda entry: entry["score"], reverse=True):
+            if item["config_hash"] not in seen:
+                seen.add(item["config_hash"])
+                finalists.append(item)
+            if len(finalists) == promote_top_k:
+                break
+        promotion_generation = max(item["generation"] for item in history) + 1
+        if st_callback:
+            st_callback({"type": "generation", "current": promotion_generation, "total": promotion_generation, "stage": "promotion"})
+        for index, finalist in enumerate(finalists, start=1):
+            if should_stop and should_stop():
+                stopped_early = True
+                break
+            if st_callback:
+                st_callback({"type": "evaluating", "candidate": index, "total": len(finalists), "stage": "promotion"})
+            evaluations_run += 1
+            metrics = evaluate_candidate(finalist["config"], epochs=promote_epochs, dataset_dir=dataset_dir, seed=seed, split_indices=split_indices)
+            result = {
+                "run_id": run_id,
+                "candidate_id": f"{run_id}-G{promotion_generation:02d}-C{index:02d}",
+                "generation": promotion_generation,
+                "stage": "promotion",
+                "parent_id": finalist["candidate_id"],
+                "mutation_operations": [{"field": "promotion", "from": f"{proxy_epochs} proxy epochs", "to": f"{promote_epochs} epochs"}],
+                "config": copy.deepcopy(finalist["config"]),
+                **metrics,
+                "evaluation_split": "valid",
+                "score": _fitness(metrics),
+                "status": "evaluated",
+            }
+            promoted.append(result)
+            history.append(result)
+            if st_callback:
+                st_callback({"type": "result", **{k: result[k] for k in ("candidate_id", "generation", "parent_id", "accuracy", "precision", "f1", "parameters", "score")}, "candidate": index, "params": result["parameters"], "config": copy.deepcopy(result["config"]), "mutation_operations": result["mutation_operations"], "stage": "promotion"})
+            if progress_callback:
+                progress_callback(copy.deepcopy(result))
+        if promoted:
+            promoted.sort(key=lambda item: item["score"], reverse=True)
+            for rank, result in enumerate(promoted, start=1):
+                result["rank"] = rank
+            best_result = promoted[0]
+            best_config = copy.deepcopy(best_result["config"])
+            if st_callback:
+                st_callback({"type": "new_best", "gen": promotion_generation, "accuracy": best_result["accuracy"], "precision": best_result["precision"], "f1": best_result["f1"], "config": best_config})
+            _write_json(os.path.join(run_dir, "search_history.json"), history)
+            if generation_callback:
+                generation_callback(promotion_generation, {
+                    "best_candidate_id": best_result["candidate_id"],
+                    "accuracy": best_result["accuracy"],
+                    "precision": best_result["precision"],
+                    "recall": best_result["recall"],
+                    "f1": best_result["f1"],
+                    "score": best_result["score"],
+                    "candidate_count": len(promoted),
+                    "stage": "promotion",
+                })
+
     summary = {
         "schema_version": 2,
         "run_id": run_id,
@@ -330,6 +506,10 @@ def run_architect_search(
         "stopped_early": stopped_early,
         "population_size": population_size,
         "proxy_epochs": proxy_epochs,
+        "search_space": search_space,
+        "large_backbones": large_backbones,
+        "promotion": {"top_k": promote_top_k, "epochs": promote_epochs, "candidates": [item["candidate_id"] for item in promoted]},
+        "best_family": "pretrained" if neuroforge_core.is_pretrained_config(best_config) else "scratch",
         "unique_evaluations": evaluations_run,
         "reused_evaluations": cache_hits,
         "dataset": dataset_metadata,
@@ -348,7 +528,7 @@ def run_architect_search(
             "f1_delta": best_result["f1"] - manual_baseline["f1"],
             "parameter_delta": best_result["parameters"] - manual_baseline["parameters"],
         },
-        "training_mode": "dynamic_cnn_proxy_search",
+        "training_mode": "hybrid_proxy_search" if search_space == "hybrid" else "dynamic_cnn_proxy_search",
     }
     _write_json(os.path.join(run_dir, "search_summary.json"), summary)
     _write_json(os.path.join(run_dir, "selected_config.json"), best_config)
@@ -437,7 +617,12 @@ def train_final_model(
     neuroforge_core.validate_config(config)
     run_id = (search_summary or {}).get("run_id") or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    label = transfer_model if use_transfer_learning else "dynamic"
+    if use_transfer_learning:
+        label = transfer_model
+    elif neuroforge_core.is_pretrained_config(config):
+        label = config["backbone"]
+    else:
+        label = "dynamic"
     bundle_dir = os.path.join(RUNS_DIR, run_id, f"model-{label}-{stamp}")
     os.makedirs(bundle_dir, exist_ok=True)
     weights_path = os.path.join(bundle_dir, "weights.pth")
@@ -461,7 +646,7 @@ def train_final_model(
     metadata["bundle_dir"] = bundle_dir
     metadata["run_id"] = run_id
     if search_summary and not use_transfer_learning:
-        for key in ("objective", "best_candidate_id", "manual_baseline", "comparison", "generations", "population_size", "proxy_epochs", "unique_evaluations", "reused_evaluations"):
+        for key in ("objective", "best_candidate_id", "manual_baseline", "comparison", "generations", "population_size", "proxy_epochs", "search_space", "promotion", "best_family", "unique_evaluations", "reused_evaluations"):
             if key in search_summary:
                 metadata[key] = search_summary[key]
         metadata["search_best_metrics"] = search_summary.get("best_metrics")

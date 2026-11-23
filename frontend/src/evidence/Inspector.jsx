@@ -1,5 +1,5 @@
 import { Crown, Hammer } from 'lucide-react';
-import { compact, describeConfig, describeOperation, pct } from './api';
+import { backboneLabel, compact, describeConfig, describeOperation, finetuneLabel, isPretrained, pct } from './api';
 import ArchitectureDrawing from './ArchitectureDrawing';
 
 export default function Inspector({ candidate, winnerId, baseline, numClasses, epochs, setEpochs, onTrain, busy, onSelect }) {
@@ -30,8 +30,15 @@ export default function Inspector({ candidate, winnerId, baseline, numClasses, e
         <dt>Validation accuracy</dt><dd>{pct(candidate.accuracy)}</dd>
         <dt>Search score</dt><dd>{candidate.score.toFixed(1)}</dd>
         <dt>Parameters</dt><dd>{compact(candidate.parameters)}</dd>
-        <dt>Kernels</dt><dd>{candidate.config.kernel_sizes.map((k) => `${k}×${k}`).join(', ')}</dd>
-        <dt>Regularisation</dt><dd>dropout {candidate.config.dropout}, BatchNorm {candidate.config.batch_norm ? 'on' : 'off'}, pooling {candidate.config.pooling ? 'on' : 'off'}</dd>
+        {isPretrained(candidate.config) ? (<>
+          <dt>Starts from</dt><dd>{backboneLabel(candidate.config)} weights learned on ImageNet</dd>
+          <dt>Fine-tuning</dt><dd>{finetuneLabel(candidate.config.finetune)}, lr {candidate.config.learning_rate} (backbone ×0.1)</dd>
+          <dt>Recipe</dt><dd>{candidate.config.augment} augmentation, label smoothing {candidate.config.label_smoothing}, head dropout {candidate.config.dropout}</dd>
+        </>) : (<>
+          <dt>Kernels</dt><dd>{candidate.config.kernel_sizes.map((k) => `${k}×${k}`).join(', ')}</dd>
+          <dt>Regularisation</dt><dd>dropout {candidate.config.dropout}, BatchNorm {candidate.config.batch_norm ? 'on' : 'off'}, pooling {candidate.config.pooling ? 'on' : 'off'}</dd>
+        </>)}
+        {candidate.stage === 'promotion' && (<><dt>Stage</dt><dd>promotion round: re-trained for {candidate.proxy_epochs} epochs</dd></>)}
         {candidate.evaluation_reused && (<><dt>Evaluation</dt><dd>reused (identical design seen earlier)</dd></>)}
       </dl>
 

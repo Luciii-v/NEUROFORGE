@@ -32,10 +32,19 @@ def set_random_seed(seed):
         torch.cuda.manual_seed_all(seed)
 
 
+def is_pretrained_config(config):
+    """True for search candidates built on an ImageNet-pretrained backbone."""
+    return isinstance(config, dict) and config.get("family") == "pretrained"
+
+
 def validate_config(config):
     """Validate an architecture config before it reaches PyTorch."""
     if not isinstance(config, dict):
         raise ValueError("Architecture config must be a dictionary")
+    if is_pretrained_config(config):
+        return _validate_pretrained_config(config)
+    if config.get("family", "scratch") != "scratch":
+        raise ValueError("family must be 'scratch' or 'pretrained'")
 
     num_layers = config.get("num_layers")
     filters = config.get("filters")
@@ -247,8 +256,87 @@ SUPPORTED_INPUT_SIZES = {64, 96, 128}
 SUPPORTED_BLOCK_TYPES = {"plain", "residual", "depthwise"}
 
 
+# ---------------------------------------------------------------------------
+# Pretrained-backbone candidates
+#
+# The search can build a model two ways: a DynamicCNN from random weights
+# ("scratch"), or an ImageNet-pretrained torchvision backbone with a new head
+# ("pretrained"). A pretrained candidate's genes are the backbone, how much of
+# it is fine-tuned, and the training recipe. Its num_layers / filters /
+# kernel_sizes are informational (the backbone's four stage widths) so every
+# view that draws an architecture keeps working; they are fixed per backbone.
+# ---------------------------------------------------------------------------
+
+PRETRAINED_BACKBONES = {
+    # name: label, torchvision builder, weights enum, head attribute, informative stage widths, large?
+    "resnet18": {"label": "ResNet-18", "builder": "resnet18", "weights": "ResNet18_Weights", "head": "fc", "stages": [64, 128, 256, 512], "large": False},
+    "efficientnet_b0": {"label": "EfficientNet-B0", "builder": "efficientnet_b0", "weights": "EfficientNet_B0_Weights", "head": "classifier", "stages": [24, 40, 112, 320], "large": False},
+    "mobilenet_v3_small": {"label": "MobileNet-V3 Small", "builder": "mobilenet_v3_small", "weights": "MobileNet_V3_Small_Weights", "head": "classifier", "stages": [16, 24, 48, 96], "large": False},
+    "resnet50": {"label": "ResNet-50", "builder": "resnet50", "weights": "ResNet50_Weights", "head": "fc", "stages": [256, 512, 1024, 2048], "large": True},
+    "convnext_tiny": {"label": "ConvNeXt-Tiny", "builder": "convnext_tiny", "weights": "ConvNeXt_Tiny_Weights", "head": "classifier", "stages": [96, 192, 384, 768], "large": True},
+    "efficientnet_v2_s": {"label": "EfficientNet-V2-S", "builder": "efficientnet_v2_s", "weights": "EfficientNet_V2_S_Weights", "head": "classifier", "stages": [48, 64, 160, 256], "large": True},
+}
+FINETUNE_CHOICES = ("head", "last", "full")       # train the new head only / + last stage / everything
+PRETRAINED_INPUT_SIZES = (160, 192, 224)
+PRETRAINED_LEARNING_RATES = (0.0003, 0.001, 0.003)
+AUGMENT_CHOICES = ("standard", "trivial")
+LABEL_SMOOTHING_CHOICES = (0.0, 0.1)
+BACKBONE_LR_SCALE = 0.1                           # pretrained layers learn 10x slower than the new head
+
+
+def pretrained_config(backbone, finetune="last", input_size=224, learning_rate=0.001, augment="standard", label_smoothing=0.1, dropout=0.2):
+    """Build a complete, valid pretrained-candidate config."""
+    stages = PRETRAINED_BACKBONES[backbone]["stages"]
+    return {
+        "family": "pretrained",
+        "backbone": backbone,
+        "finetune": finetune,
+        "input_size": input_size,
+        "learning_rate": learning_rate,
+        "augment": augment,
+        "label_smoothing": label_smoothing,
+        "dropout": dropout,
+        "num_layers": len(stages),
+        "filters": list(stages),
+        "kernel_sizes": [3] * len(stages),
+    }
+
+
+def _validate_pretrained_config(config):
+    backbone = config.get("backbone")
+    if backbone not in PRETRAINED_BACKBONES:
+        raise ValueError(f"backbone must be one of {', '.join(PRETRAINED_BACKBONES)}")
+    if config.get("finetune") not in FINETUNE_CHOICES:
+        raise ValueError("finetune must be head, last, or full")
+    if config.get("input_size") not in PRETRAINED_INPUT_SIZES:
+        raise ValueError(f"pretrained input_size must be one of {PRETRAINED_INPUT_SIZES}")
+    if config.get("learning_rate") not in PRETRAINED_LEARNING_RATES:
+        raise ValueError(f"learning_rate must be one of {PRETRAINED_LEARNING_RATES}")
+    if config.get("augment") not in AUGMENT_CHOICES:
+        raise ValueError("augment must be standard or trivial")
+    if config.get("label_smoothing") not in LABEL_SMOOTHING_CHOICES:
+        raise ValueError("label_smoothing must be 0.0 or 0.1")
+    dropout = config.get("dropout", 0)
+    if not isinstance(dropout, (int, float)) or not 0 <= dropout <= 0.5:
+        raise ValueError("dropout must be between 0 and 0.5")
+    stages = PRETRAINED_BACKBONES[backbone]["stages"]
+    if config.get("filters") != stages or config.get("num_layers") != len(stages) or config.get("kernel_sizes") != [3] * len(stages):
+        raise ValueError("num_layers/filters/kernel_sizes must describe the backbone's stages; build configs with pretrained_config()")
+    return config
+
+
+def backbone_label(config):
+    return PRETRAINED_BACKBONES.get((config or {}).get("backbone"), {}).get("label", "pretrained backbone")
+
+
 def input_size_for(config):
-    return int((config or {}).get("input_size", DEFAULT_INPUT_SIZE))
+    default = TRANSFER_INPUT_SIZE if is_pretrained_config(config) else DEFAULT_INPUT_SIZE
+    return int((config or {}).get("input_size", default))
+
+
+def inference_transform(config, dataset_dir=None):
+    """The deterministic preprocessing a saved search model expects at inference time."""
+    return _image_transform(dataset_dir, train=False, transfer=is_pretrained_config(config), image_size=input_size_for(config))
 
 
 def preprocessing_descriptor(config=None, dataset_dir=None, transfer=False):
@@ -262,11 +350,12 @@ def preprocessing_descriptor(config=None, dataset_dir=None, transfer=False):
             "n_mels": audio_pipeline.N_MELS,
             "features": "log-mel, per-clip normalised",
         }
-    if transfer:
+    if transfer or is_pretrained_config(config):
+        size = input_size_for(config) if is_pretrained_config(config) else TRANSFER_INPUT_SIZE
         return {
             "modality": "image",
-            "resize": 256,
-            "center_crop": TRANSFER_INPUT_SIZE,
+            "resize": _resize_for_crop(size),
+            "center_crop": size,
             "mean": list(IMAGENET_MEAN),
             "std": list(IMAGENET_STD),
         }
@@ -274,18 +363,26 @@ def preprocessing_descriptor(config=None, dataset_dir=None, transfer=False):
     return {"modality": "image", "resize": [size, size], "mean": [0.5] * 3, "std": [0.5] * 3}
 
 
-def _image_transform(dataset_dir=None, train=False, transfer=False, image_size=DEFAULT_INPUT_SIZE):
+def _resize_for_crop(size):
+    """Standard ImageNet evaluation ratio: resize the short side to size*256/224, then centre-crop."""
+    return int(round(size * 256 / 224))
+
+
+def _image_transform(dataset_dir=None, train=False, transfer=False, image_size=DEFAULT_INPUT_SIZE, augment="standard"):
     if transfer:
         # Pretrained backbones expect ImageNet resolution and statistics;
         # feeding them 64px images with 0.5/0.5 normalisation cripples them.
         if train:
             operations = [
-                transforms.RandomResizedCrop(TRANSFER_INPUT_SIZE, scale=(0.7, 1.0)),
+                transforms.RandomResizedCrop(image_size, scale=(0.7, 1.0)),
                 transforms.RandomHorizontalFlip(),
-                transforms.ColorJitter(brightness=0.15, contrast=0.15, saturation=0.1),
             ]
+            if augment == "trivial":
+                operations.append(transforms.TrivialAugmentWide())
+            else:
+                operations.append(transforms.ColorJitter(brightness=0.15, contrast=0.15, saturation=0.1))
         else:
-            operations = [transforms.Resize(256), transforms.CenterCrop(TRANSFER_INPUT_SIZE)]
+            operations = [transforms.Resize(_resize_for_crop(image_size)), transforms.CenterCrop(image_size)]
         return transforms.Compose(operations + [transforms.ToTensor(), transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD)])
 
     if dataset_dir is None:
@@ -414,6 +511,7 @@ def get_dataloaders(
     evaluation_split="valid",
     transfer=False,
     image_size=DEFAULT_INPUT_SIZE,
+    augment="standard",
 ):
     """Return (train loader, evaluation loader, class count).
 
@@ -422,7 +520,7 @@ def get_dataloaders(
     """
     if evaluation_split not in {"valid", "test"}:
         raise ValueError("evaluation_split must be 'valid' or 'test'")
-    train_transform = _image_transform(dataset_dir, train=True, transfer=transfer, image_size=image_size)
+    train_transform = _image_transform(dataset_dir, train=True, transfer=transfer, image_size=image_size, augment=augment)
     eval_transform = _image_transform(dataset_dir, train=False, transfer=transfer, image_size=image_size)
     if dataset_dir:
         if audio_pipeline.detect_audio_dataset(dataset_dir):
@@ -667,8 +765,117 @@ def _build_transfer_model(transfer_model, num_classes, pretrained=False):
         return model
 
 
+def _build_pretrained_candidate(config, num_classes, pretrained=True):
+    """An ImageNet backbone with a fresh dropout+linear head, frozen per ``finetune``.
+
+    ``pretrained=False`` builds the same graph without downloading weights; it is
+    used when a trained checkpoint is about to be loaded on top.
+    """
+    spec = PRETRAINED_BACKBONES[config["backbone"]]
+    weights = getattr(torchvision.models, spec["weights"]).DEFAULT if pretrained else None
+    model = getattr(torchvision.models, spec["builder"])(weights=weights)
+    dropout = float(config.get("dropout", 0.0))
+    name = config["backbone"]
+    if name.startswith("resnet"):
+        model.fc = nn.Sequential(nn.Dropout(dropout), nn.Linear(model.fc.in_features, num_classes))
+        last_stage = model.layer4
+    elif name.startswith("efficientnet"):
+        model.classifier = nn.Sequential(nn.Dropout(dropout), nn.Linear(model.classifier[1].in_features, num_classes))
+        last_stage = model.features[-2:]
+    elif name.startswith("mobilenet"):
+        model.classifier[2] = nn.Dropout(dropout)
+        model.classifier[3] = nn.Linear(model.classifier[3].in_features, num_classes)
+        last_stage = model.features[-3:]
+    elif name.startswith("convnext"):
+        model.classifier[2] = nn.Sequential(nn.Dropout(dropout), nn.Linear(model.classifier[2].in_features, num_classes))
+        last_stage = model.features[-2:]
+    else:  # pragma: no cover - registry and builder are kept in step
+        raise ValueError(f"No head adapter for backbone {name}")
+
+    finetune = config["finetune"]
+    for parameter in model.parameters():
+        parameter.requires_grad = finetune == "full"
+    if finetune == "last":
+        for parameter in last_stage.parameters():
+            parameter.requires_grad = True
+    for parameter in getattr(model, spec["head"]).parameters():
+        parameter.requires_grad = True
+    model.nf_head_prefix = spec["head"]  # plain attribute: lets the optimiser give the head its own learning rate
+    return model
+
+
+def _set_train_mode(model):
+    """model.train(), but frozen BatchNorm layers keep their ImageNet running statistics."""
+    model.train()
+    for module in model.modules():
+        if isinstance(module, nn.modules.batchnorm._BatchNorm):
+            if not any(parameter.requires_grad for parameter in module.parameters()):
+                module.eval()
+
+
+def _training_recipe(model, config, train_dataset, num_classes, epochs, phase):
+    """Criterion, optimiser, scheduler and a JSON description for one training run.
+
+    phase "proxy" keeps the original search recipe for scratch CNNs (Adam 1e-3,
+    no schedule) so older runs stay comparable; "final" is the full recipe.
+    Pretrained candidates always use their own genes.
+    """
+    class_weights = _class_weights(train_dataset, num_classes)
+    if is_pretrained_config(config):
+        learning_rate = config["learning_rate"]
+        prefix = getattr(model, "nf_head_prefix", "")
+        head, body = [], []
+        for name, parameter in model.named_parameters():
+            if parameter.requires_grad:
+                (head if name.startswith(prefix + ".") else body).append(parameter)
+        groups = [{"params": head, "lr": learning_rate}]
+        if body:
+            groups.append({"params": body, "lr": learning_rate * BACKBONE_LR_SCALE})
+        optimizer = optim.AdamW(groups, weight_decay=1e-4)
+        scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
+        label_smoothing = float(config.get("label_smoothing", 0.0))
+        criterion = nn.CrossEntropyLoss(weight=class_weights.to(device), label_smoothing=label_smoothing)
+        description = {
+            "optimizer": "AdamW",
+            "learning_rate": learning_rate,
+            "backbone_learning_rate": learning_rate * BACKBONE_LR_SCALE if body else None,
+            "weight_decay": 1e-4,
+            "scheduler": "CosineAnnealingLR",
+            "loss": "class-weighted cross-entropy" + (f", label smoothing {label_smoothing}" if label_smoothing else ""),
+            "augment": config.get("augment", "standard"),
+            "finetune": config["finetune"],
+            "backbone": config["backbone"],
+        }
+    elif phase == "proxy":
+        optimizer = optim.Adam([p for p in model.parameters() if p.requires_grad], lr=0.001)
+        scheduler = None
+        criterion = nn.CrossEntropyLoss(weight=class_weights.to(device))
+        description = {"optimizer": "Adam", "learning_rate": 0.001, "scheduler": None, "loss": "class-weighted cross-entropy"}
+    else:
+        learning_rate = 0.003
+        optimizer = optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=learning_rate, weight_decay=1e-4)
+        scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
+        criterion = nn.CrossEntropyLoss(weight=class_weights.to(device))
+        description = {"optimizer": "AdamW", "learning_rate": learning_rate, "weight_decay": 1e-4, "scheduler": "CosineAnnealingLR", "loss": "class-weighted cross-entropy"}
+    description["class_weights"] = [round(w, 4) for w in class_weights.tolist()]
+    return criterion, optimizer, scheduler, description
+
+
+def _loader_options(config, use_transfer_learning=False):
+    """Image size, ImageNet preprocessing and augmentation for a config (or a fixed transfer baseline)."""
+    if use_transfer_learning:
+        return {"transfer": True, "image_size": TRANSFER_INPUT_SIZE, "augment": "standard"}
+    if is_pretrained_config(config):
+        return {"transfer": True, "image_size": input_size_for(config), "augment": config.get("augment", "standard")}
+    return {"transfer": False, "image_size": input_size_for(config), "augment": "standard"}
+
+
 def _build_model(config, num_classes, dataset_dir=None, use_transfer_learning=False, transfer_model="resnet18", pretrained=False):
     modality = _dataset_modality(dataset_dir)
+    if is_pretrained_config(config) and not use_transfer_learning:
+        if modality != "image":
+            raise ValueError("Pretrained backbones are available for image datasets only")
+        return _build_pretrained_candidate(config, num_classes, pretrained=pretrained)
     if use_transfer_learning:
         if modality != "image":
             raise ValueError(f"The transfer learning baselines are available for image datasets only")
@@ -745,22 +952,19 @@ def evaluate_candidate(config, epochs=3, dataset_dir=None, seed=42, split_indice
         split_indices=split_indices,
         seed=seed,
         evaluation_split="valid",
-        image_size=input_size_for(config),
+        **_loader_options(config),
     )
-    model = _build_model(config, num_classes, dataset_dir=dataset_dir).to(device)
-    
-    criterion = nn.CrossEntropyLoss(
-        weight=_class_weights(trainloader.dataset, num_classes).to(device),
-    )
-    optimizer = optim.Adam(model.parameters(), lr=0.001)
-    
-    # Calculate Parameters
-    total_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    
+    model = _build_model(config, num_classes, dataset_dir=dataset_dir, pretrained=is_pretrained_config(config)).to(device)
+    criterion, optimizer, scheduler, recipe = _training_recipe(model, config, trainloader.dataset, num_classes, epochs, phase="proxy")
+
+    # Model size counts every weight that ships, frozen or not.
+    total_params = sum(p.numel() for p in model.parameters())
+    trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+
     # Training Loop (Proxy Budget)
     start_time = time.time()
     for epoch in range(epochs):
-        model.train()
+        _set_train_mode(model)
         for inputs, labels in trainloader:
             inputs, labels = inputs.to(device), labels.to(device)
             optimizer.zero_grad()
@@ -768,6 +972,8 @@ def evaluate_candidate(config, epochs=3, dataset_dir=None, seed=42, split_indice
             loss = criterion(outputs, labels)
             loss.backward()
             optimizer.step()
+        if scheduler:
+            scheduler.step()
     training_time = time.time() - start_time
     
     # Evaluation
@@ -794,6 +1000,10 @@ def evaluate_candidate(config, epochs=3, dataset_dir=None, seed=42, split_indice
     return {
         **metrics,
         "parameters": total_params,
+        "trainable_parameters": trainable_params,
+        "family": "pretrained" if is_pretrained_config(config) else "scratch",
+        "proxy_epochs": epochs,
+        "recipe": {key: value for key, value in recipe.items() if key != "class_weights"},
         "training_time_seconds": training_time,
         "inference_latency_seconds": inference_time,
         "inference_latency_per_sample_seconds": inference_time / max(1, len(all_labels)),
@@ -838,31 +1048,28 @@ def full_train(
     """
     print(f"\n--- Starting full training for up to {epochs} epochs ---")
     set_random_seed(seed)
-    image_size = input_size_for(config)
+    loader_options = _loader_options(config, use_transfer_learning)
     trainloader, validloader, num_classes = get_dataloaders(
         batch_size=64,
         dataset_dir=dataset_dir,
         split_indices=split_indices,
         seed=seed,
         evaluation_split="valid",
-        transfer=use_transfer_learning,
-        image_size=image_size,
+        **loader_options,
     )
+    pretrained_candidate = is_pretrained_config(config) and not use_transfer_learning
     model = _build_model(
         config,
         num_classes,
         dataset_dir=dataset_dir,
         use_transfer_learning=use_transfer_learning,
         transfer_model=transfer_model,
-        pretrained=use_transfer_learning,
+        pretrained=use_transfer_learning or pretrained_candidate,
     ).to(device)
 
-    class_weights = _class_weights(trainloader.dataset, num_classes)
-    criterion = nn.CrossEntropyLoss(weight=class_weights.to(device))
-    trainable_params = [p for p in model.parameters() if p.requires_grad]
-    learning_rate = 0.003
-    optimizer = optim.AdamW(trainable_params, lr=learning_rate, weight_decay=1e-4)
-    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
+    # Fixed transfer baselines keep their original recipe (frozen backbone, AdamW 3e-3).
+    recipe_config = config if pretrained_candidate else {}
+    criterion, optimizer, scheduler, recipe = _training_recipe(model, recipe_config, trainloader.dataset, num_classes, epochs, phase="final")
 
     best_key = None
     best_epoch = 0
@@ -873,7 +1080,7 @@ def full_train(
 
     for epoch in range(1, epochs + 1):
         epoch_start = time.time()
-        model.train()
+        _set_train_mode(model)
         running_loss, train_correct, train_total = 0.0, 0, 0
         for inputs, labels in trainloader:
             inputs, labels = inputs.to(device), labels.to(device)
@@ -933,8 +1140,7 @@ def full_train(
         split_indices=split_indices,
         seed=seed,
         evaluation_split="test",
-        transfer=use_transfer_learning,
-        image_size=image_size,
+        **loader_options,
     )
     test_start = time.time()
     test_metrics, test_count = _run_eval(model, testloader, num_classes)
@@ -954,8 +1160,10 @@ def full_train(
         "config": copy.deepcopy(config),
         "trained_config": copy.deepcopy(config),
         "config_hash": config_hash(config),
-        "training_mode": f"transfer_learning_{transfer_model}" if use_transfer_learning else "dynamic_cnn",
+        "training_mode": f"transfer_learning_{transfer_model}" if use_transfer_learning else ("neuroforge_pretrained" if pretrained_candidate else "dynamic_cnn"),
         "transfer_model": transfer_model if use_transfer_learning else None,
+        "family": "pretrained" if pretrained_candidate else ("transfer_baseline" if use_transfer_learning else "scratch"),
+        "backbone": config.get("backbone") if pretrained_candidate else None,
         "seed": seed,
         "epochs": epochs,
         "epochs_run": len(curve),
@@ -965,17 +1173,12 @@ def full_train(
         "training_seconds": time.time() - started,
         "device": str(device),
         "training": {
-            "optimizer": "AdamW",
-            "learning_rate": learning_rate,
-            "weight_decay": 1e-4,
-            "scheduler": "CosineAnnealingLR",
-            "loss": "class-weighted cross-entropy",
-            "class_weights": [round(w, 4) for w in class_weights.tolist()],
+            **recipe,
             "selection_rule": "best validation macro F1 (accuracy tie-break)",
             "early_stopping_patience": patience,
         },
         "evaluation_protocol": "train -> weights; valid -> checkpoint + early stopping; test -> evaluated once on the locked checkpoint",
-        "preprocessing": preprocessing_descriptor(config, dataset_dir, transfer=use_transfer_learning),
+        "preprocessing": preprocessing_descriptor(recipe_config or (config if not use_transfer_learning else None), dataset_dir, transfer=use_transfer_learning),
         "best_metrics": {k: best_valid_metrics[k] for k in ("accuracy", "precision", "recall", "f1", "mse", "rmse")},
         "validation_metrics": best_valid_metrics,
         "held_out_test_metrics": test_metrics,
@@ -1029,8 +1232,7 @@ def evaluate_checkpoint(
         dataset_dir=dataset_dir,
         seed=seed,
         evaluation_split=evaluation_split,
-        transfer=use_transfer_learning,
-        image_size=input_size_for(config),
+        **_loader_options(config, use_transfer_learning),
     )
     if detected_classes != num_classes:
         raise ValueError("Dataset class count does not match the saved model")
