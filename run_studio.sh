@@ -5,13 +5,22 @@ set -euo pipefail
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$PROJECT_DIR"
 PORT="${NEUROFORGE_PORT:-8000}"
-PYTHON="${PYTHON:-python3}"
-if [ -x .venv/bin/python ] && .venv/bin/python -c "import uvicorn, fastapi, torch" 2>/dev/null; then
+# Use $PYTHON if given, else the project's .venv, else python3. Never switch
+# interpreters silently: a half-installed .venv is an error, not a fallback.
+if [ -n "${PYTHON:-}" ]; then
+    :
+elif [ -x .venv/bin/python ]; then
     PYTHON=.venv/bin/python
+else
+    PYTHON=python3
+    echo "[*] No .venv found; using $(command -v python3). Recommended: python3.12 -m venv .venv"
 fi
-if ! "$PYTHON" -c "import uvicorn, fastapi, torch" 2>/dev/null; then
+if ! "$PYTHON" -c "import uvicorn, fastapi, torch, torchvision, PIL, multipart" 2>/dev/null; then
     echo "[!] $PYTHON is missing the studio dependencies. Run: $PYTHON -m pip install -r requirements.txt"
     exit 1
+fi
+if ! "$PYTHON" -c "import sys; sys.exit(sys.version_info[:2] < (3, 12))"; then
+    echo "[!] $PYTHON is Python $("$PYTHON" -c 'import platform; print(platform.python_version())'); requirements.txt is pinned for 3.12."
 fi
 
 if lsof -ti ":$PORT" -sTCP:LISTEN >/dev/null 2>&1; then

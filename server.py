@@ -31,7 +31,8 @@ from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket, WebSock
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from PIL import Image
+from starlette.concurrency import run_in_threadpool
+from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 
 import architect
@@ -47,7 +48,44 @@ MANUAL_BASELINE_PATH = PROJECT_ROOT / "manual_baseline.json"
 DATASETS_DIR = PROJECT_ROOT / "datasets"
 RUNS_DIR = Path(architect.RUNS_DIR)
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
-MAX_UPLOAD_BYTES = 2 * 1024 ** 3
+MAX_UPLOAD_BYTES = 2 * 1024 ** 3          # compressed dataset ZIP
+MAX_EXTRACT_BYTES = 8 * 1024 ** 3         # uncompressed ZIP contents (zip-bomb guard)
+MAX_ZIP_ENTRIES = 250_000
+MAX_PREDICT_BYTES = 25 * 1024 ** 2        # one image or WAV sent for inference
+
+
+def _dataset_roots():
+    """Folders a dataset may be mounted from.
+
+    Defaults to the project's datasets/ folder and the user's home directory.
+    Set NEUROFORGE_DATASET_ROOTS (os.pathsep-separated) to narrow it, e.g. to
+    just datasets/ before exposing the studio beyond localhost.
+    """
+    raw = os.environ.get("NEUROFORGE_DATASET_ROOTS")
+    roots = raw.split(os.pathsep) if raw else [str(DATASETS_DIR), str(Path.home())]
+    return [Path(r).expanduser().resolve() for r in roots if r.strip()]
+
+
+def _check_mountable(path: Path):
+    """Refuse dataset folders outside the allowed roots or inside hidden folders (~/.ssh, ~/.config ...)."""
+    for root in _dataset_roots():
+        if path == root or root in path.parents:
+            if any(part.startswith(".") for part in path.relative_to(root).parts):
+                raise HTTPException(status_code=403, detail="Datasets inside hidden folders can't be mounted.")
+            return
+    allowed = ", ".join(str(r) for r in _dataset_roots())
+    raise HTTPException(status_code=403, detail=f"Datasets must live under: {allowed}. Set NEUROFORGE_DATASET_ROOTS to change this.")
+
+
+async def _read_capped(file: UploadFile, limit: int) -> bytes:
+    """Read an upload in chunks, failing fast once it passes ``limit`` bytes."""
+    chunks, size = [], 0
+    while chunk := await file.read(1024 * 1024):
+        size += len(chunk)
+        if size > limit:
+            raise HTTPException(status_code=413, detail=f"File is larger than {limit // 1024 ** 2} MB.")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 BASELINE_SPECS = {
     "manual_cnn": {
@@ -320,12 +358,37 @@ def load_dataset(req: LoadDatasetRequest):
     if job_state["kind"]:
         raise HTTPException(status_code=409, detail="Wait for the running job to finish before changing datasets.")
     p = Path(req.path).expanduser().resolve()
+    _check_mountable(p)
     if not p.is_dir():
         raise HTTPException(status_code=400, detail=f"Directory not found: {req.path}")
     try:
         return {"success": True, "metadata": _mount(p, owned=False)}
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Failed to inspect dataset: {e}")
+
+
+def _extract_and_mount(temp_zip: Path, target_dir: Path):
+    """Validate every entry before writing anything, then extract and mount.
+
+    ZipFile never reads past an entry's declared size, so the declared total is
+    a real bound on what extraction writes.
+    """
+    with zipfile.ZipFile(temp_zip, "r") as archive:
+        entries = archive.infolist()
+        if len(entries) > MAX_ZIP_ENTRIES:
+            raise HTTPException(status_code=413, detail=f"Archive has {len(entries):,} entries; the limit is {MAX_ZIP_ENTRIES:,}.")
+        total = 0
+        for info in entries:
+            destination = (target_dir / info.filename).resolve()
+            if destination != target_dir and target_dir not in destination.parents:
+                raise HTTPException(status_code=400, detail=f"Archive entry escapes the dataset folder: {info.filename}")
+            total += info.file_size
+        if total > MAX_EXTRACT_BYTES:
+            raise HTTPException(status_code=413, detail=f"Archive expands to {total / 1024 ** 3:.1f} GB; the limit is {MAX_EXTRACT_BYTES / 1024 ** 3:.0f} GB.")
+        if total > shutil.disk_usage(target_dir).free:
+            raise HTTPException(status_code=507, detail="Not enough free disk space to extract this archive.")
+        archive.extractall(target_dir)
+    return _mount(target_dir, owned=True)
 
 
 @app.post("/api/dataset/upload-zip")
@@ -348,13 +411,7 @@ async def upload_zip(file: UploadFile = File(...)):
                 if written > MAX_UPLOAD_BYTES:
                     raise HTTPException(status_code=413, detail="Archive is larger than 2 GB; mount it by local path instead.")
                 buffer.write(chunk)
-        with zipfile.ZipFile(temp_zip, "r") as archive:
-            for member in archive.namelist():
-                destination = (target_dir / member).resolve()
-                if destination != target_dir and target_dir not in destination.parents:
-                    raise HTTPException(status_code=400, detail=f"Archive entry escapes the dataset folder: {member}")
-            archive.extractall(target_dir)
-        meta = _mount(target_dir, owned=True)
+        meta = await run_in_threadpool(_extract_and_mount, temp_zip, target_dir)
         return {"success": True, "metadata": meta, "extracted_to": str(target_dir)}
     except HTTPException:
         raise
@@ -670,6 +727,23 @@ def _load_active_model(config, num_classes, dataset_dir):
 
 @app.post("/api/predict")
 async def predict_sample(file: UploadFile = File(...)):
+    contents = await _read_capped(file, MAX_PREDICT_BYTES)
+    # Inference (and Grad-CAM) is blocking torch work; keep it off the event loop
+    # so the UI's other requests and the search websocket stay responsive.
+    return await run_in_threadpool(_predict_locked, contents, file.filename or "")
+
+
+# Requests share one cached model and Grad-CAM attaches hooks to it, so only
+# one inference runs at a time.
+_inference_lock = threading.Lock()
+
+
+def _predict_locked(contents: bytes, filename: str):
+    with _inference_lock:
+        return _predict(contents, filename)
+
+
+def _predict(contents: bytes, filename: str):
     active = resolve_active_model()
     if not active["ready"]:
         raise HTTPException(status_code=400, detail="No trained model yet. Run a search and train the winner first.")
@@ -681,8 +755,7 @@ async def predict_sample(file: UploadFile = File(...)):
     if not num_classes:
         raise HTTPException(status_code=400, detail="Checkpoint metadata is missing its class list; retrain the model.")
 
-    contents = await file.read()
-    is_wav = (file.filename or "").lower().endswith(".wav")
+    is_wav = filename.lower().endswith(".wav")
     if is_wav and modality != "audio":
         raise HTTPException(status_code=400, detail="The active model was trained on images. Mount an audio dataset (ESC-50 / UrbanSound8K) and train it to classify WAV files.")
     if not is_wav and modality == "audio":
@@ -699,7 +772,10 @@ async def predict_sample(file: UploadFile = File(...)):
             probs = probs.numpy()
             latency_ms = (time.perf_counter() - start_time) * 1000
         else:
-            image = Image.open(io.BytesIO(contents)).convert("RGB")
+            try:
+                image = Image.open(io.BytesIO(contents)).convert("RGB")
+            except (UnidentifiedImageError, Image.DecompressionBombError, OSError) as image_error:
+                raise HTTPException(status_code=400, detail=f"Could not read the image: {image_error}")
             model = _load_active_model(config, num_classes, dataset_dir)
             transform = neuroforge_core._image_transform(dataset_dir=dataset_dir, train=False, image_size=neuroforge_core.input_size_for(config))
             input_tensor = transform(image).unsqueeze(0).to(neuroforge_core.device)

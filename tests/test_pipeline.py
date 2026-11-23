@@ -60,6 +60,8 @@ def sandbox(tmp_path, monkeypatch):
     }.items():
         monkeypatch.setattr(server, name, tmp_path if filename is None else tmp_path / filename)
     monkeypatch.setattr(server, "_baseline_paths", lambda key: (tmp_path / f"{key}_w.pth", tmp_path / f"{key}_m.json"))
+    # pytest's temp root holds both this test's folder and the session's tiny dataset.
+    monkeypatch.setenv("NEUROFORGE_DATASET_ROOTS", str(tmp_path.parent))
     server.workspace_state.update({"dataset_dir": None, "dataset_metadata": None, "dataset_owned": False})
     return tmp_path
 
@@ -203,6 +205,47 @@ def test_sample_image_rejects_path_traversal(client, tiny_dataset):
     assert client.get("/api/sample-image", params={"rel_path": "alpha/00.png"}).status_code == 200
 
 
+def test_mount_is_limited_to_allowed_roots(client, sandbox):
+    assert client.post("/api/dataset/load", json={"path": "/etc"}).status_code == 403
+    hidden = sandbox / ".secret" / "data"
+    hidden.mkdir(parents=True)
+    assert client.post("/api/dataset/load", json={"path": str(hidden)}).status_code == 403
+
+
+def _zip_bytes(entries):
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+def test_zip_upload_rejects_bombs_and_escapes(client, sandbox, monkeypatch):
+    import server
+
+    monkeypatch.setattr(server, "MAX_EXTRACT_BYTES", 1024)
+    bomb = _zip_bytes({"alpha/big.png": b"\0" * 10_000})  # ~30 bytes compressed, 10 KB expanded
+    response = client.post("/api/dataset/upload-zip", files={"file": ("bomb.zip", bomb, "application/zip")})
+    assert response.status_code == 413
+    assert not (sandbox / "datasets" / "bomb" / "alpha").exists()
+
+    escape = _zip_bytes({"../../evil.txt": b"x"})
+    response = client.post("/api/dataset/upload-zip", files={"file": ("escape.zip", escape, "application/zip")})
+    assert response.status_code == 400
+    assert not (sandbox / "evil.txt").exists()
+
+
+def test_predict_rejects_oversized_uploads(client, monkeypatch):
+    import server
+
+    monkeypatch.setattr(server, "MAX_PREDICT_BYTES", 1024)
+    response = client.post("/api/predict", files={"file": ("x.png", b"\0" * 4096, "image/png")})
+    assert response.status_code == 413
+
+
 def test_comparison_has_no_placeholder_metrics(client, tiny_dataset):
     client.post("/api/dataset/load", json={"path": str(tiny_dataset)})
     rows = client.get("/api/comparison").json()["models"]
@@ -227,6 +270,8 @@ def test_full_flow_search_train_predict(client, tiny_dataset):
     prediction = client.post("/api/predict", files={"file": ("x.png", image, "image/png")}).json()
     assert prediction["prediction"] in CLASSES
     assert abs(sum(c["confidence"] for c in prediction["all_classes"]) - 1) < 1e-3
+    garbage = client.post("/api/predict", files={"file": ("x.png", b"not an image", "image/png")})
+    assert garbage.status_code == 400
 
     rows = {row["id"]: row for row in client.get("/api/comparison").json()["models"]}
     assert rows["dynamic_cnn"]["status"] == "ready" and rows["dynamic_cnn"]["test_is_independent"]

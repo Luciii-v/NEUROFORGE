@@ -9,12 +9,22 @@ mount data → evolve designs (ranked on validation) → train the winner → te
 ## Quick start
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
+python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 ./run_studio.sh            # builds the React app if needed, serves http://127.0.0.1:8000
 ```
 
-`run_studio.sh` refuses to start if the port is taken (it no longer kills whatever is there). Use `NEUROFORGE_PORT=8010 ./run_studio.sh` to pick another port. For frontend development, run the server, then `cd frontend && npm run dev` (Vite proxies `/api` and `/ws`).
+`run_studio.sh` uses `.venv` (or `$PYTHON` if set) and stops with an install hint if that interpreter is missing a dependency, instead of quietly switching to another Python. It also refuses to start if the port is taken. Use `NEUROFORGE_PORT=8010 ./run_studio.sh` to pick another port. For frontend development, run the server, then `cd frontend && npm run dev` (Vite proxies `/api` and `/ws`).
+
+### Limits and exposure
+
+The studio is a single-user local tool: it has no login and keeps the mounted dataset and running job in process memory. It listens on 127.0.0.1 only; don't put it on a public address as is.
+
+| Limit | Value |
+| --- | --- |
+| Dataset folders you can mount | under `datasets/` or your home directory, not inside hidden folders. Set `NEUROFORGE_DATASET_ROOTS` (`:`-separated) to narrow it. |
+| Dataset ZIP upload | 2 GB compressed, 8 GB / 250,000 entries uncompressed |
+| Image or WAV sent for prediction | 25 MB |
 
 ## Evaluation protocol
 
