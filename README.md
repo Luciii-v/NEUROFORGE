@@ -65,35 +65,53 @@ What this shows:
 
 Next steps for the search itself are in the roadmap below: a larger dataset (Oxford-IIIT Pet, ESC-50), repeated seeds, and a matched random-search baseline.
 
-## Results: Oxford-IIIT Pet (does the search help with enough data?)
+## Results: Oxford-IIIT Pet
 
-37 cat and dog breeds, 7,390 images (5,172 / 1,109 / 1,109), seed 42, the same search budget (5 × 8 × 3) and protocol as above. Chance is 2.7%. Prepare and reproduce with:
+37 cat and dog breeds, 7,390 images (5,172 / 1,109 / 1,109), seed 42. Chance is 2.7%; one test image moves accuracy by 0.09 points. Prepare and reproduce with:
 
 ```bash
 python scripts/prepare_oxford_pets.py images.tar.gz datasets/oxford-pets   # from robots.ox.ac.uk/~vgg/data/pets
-python scripts/run_benchmark.py datasets/oxford-pets --epochs 40 --baseline-epochs 25 \
+python scripts/run_benchmark.py datasets/oxford-pets --search-space hybrid --generations 4 --population 8 \
+  --proxy-epochs 2 --promote-top-k 2 --epochs 15 --baseline-epochs 25 \
   --baselines manual_cnn efficientnet_b0 resnet18 mobilenet_v3 shufflenet_v2
 ```
 
-| Model | Valid F1 | Test accuracy | Test macro F1 |
-| --- | ---: | ---: | ---: |
-| NEUROFORGE winner (4-layer GELU CNN, filters 64/64/64/128, from scratch) | 50.9 | **49.9** | **49.9** |
-| Manual 2-layer CNN (from scratch) | 8.6 | 10.1 | 8.3 |
-| ResNet-18 (ImageNet-pretrained, frozen, 224px) | 90.9 | 90.8 | 90.8 |
-| EfficientNet-B0 (pretrained) | 89.6 | 88.6 | 88.6 |
-| MobileNet-V3 Small (pretrained) | 83.9 | 85.5 | 85.5 |
-| ShuffleNet-V2 0.5× (pretrained) | 72.8 | 74.9 | 74.3 |
+| Model | Starts from | Weights | Valid F1 | Test accuracy | Test macro F1 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| **NEUROFORGE pick, hybrid search** (EfficientNet-B0, fine-tuned end to end, 224 px, lr 3e-3, label smoothing 0.1) | ImageNet | 4,054,945 | 95.5 | **94.4** | **94.4** |
+| ResNet-18 (frozen backbone, head retrained) | ImageNet | 11,195,493 | 90.9 | 90.8 | 90.8 |
+| EfficientNet-B0 (frozen backbone, head retrained) | ImageNet | 4,054,945 | 89.6 | 88.6 | 88.6 |
+| MobileNet-V3 Small (frozen backbone) | ImageNet | 1,555,781 | 83.9 | 85.5 | 85.5 |
+| ShuffleNet-V2 0.5× (frozen backbone) | ImageNet | 379,717 | 72.8 | 74.9 | 74.3 |
+| NEUROFORGE pick, scratch-only search (4-layer GELU CNN, 64 px) | random | 220,453 | 50.9 | 49.9 | 49.9 |
+| Manual 2-layer CNN | random | 21,989 | 8.6 | 10.1 | 8.3 |
+
+The hybrid search ran 4 generations × 8 candidates × 2 proxy epochs (32 unique evaluations, 3 reused) plus a 4-epoch promotion round, then a 15-epoch final training (best epoch 12). About 66 minutes on an Apple M5. The scratch-only row is the earlier 5 × 8 × 3 search with a 40-epoch final training.
 
 What this shows:
 
-- **With enough data the search clearly beats the hand-designed CNN: 49.9% vs 10.1% test accuracy (about 5×), on 1,109 test images**, where one image moves accuracy by only 0.09 points. On crop pest (207 training images) the two were indistinguishable; the difference is data, not the search.
-- **The winner was still improving at the 40-epoch cap** (best epoch 40), so a longer final training run is the cheapest next gain.
-- **Pretrained backbones remain far ahead (91%).** They bring features learned from 1.2M ImageNet photos; NEUROFORGE builds a network from nothing in about 45 minutes on a laptop. That gap is the honest framing for the viva: the search finds good from-scratch designs, but it does not replace transfer learning on small datasets.
-- Single seed. Repeated seeds and a matched random-search baseline are still needed before claiming mutation beats random search.
+- **Same size, higher score.** The pick and the EfficientNet-B0 baseline are the same network with exactly the same 4,054,945 weights. The baseline scores 88.6%; NEUROFORGE's evolved training recipe scores 94.4% (+5.8 points). It also beats the ResNet-18 baseline (90.8%), which is 2.8× larger.
+- **The gap to the baselines was pretraining, not size.** ShuffleNet-V2 has 380k weights and scores 74.9%. The scratch-only pick has 220k and scores 49.9%. Once NEUROFORGE may start from ImageNet weights too, it competes on equal terms.
+- **The search abandoned scratch CNNs quickly.** At a 2-epoch proxy, scratch candidates scored about 6% against 87–94% for pretrained ones. Best validation accuracy per backbone in the search: EfficientNet-B0 94.4%, ResNet-18 91.9%, MobileNet-V3 88.1%. Fine-tuning more of the network helped on this dataset.
+- **Test came in 1.2 points below validation** (94.4 vs 95.6), as expected when validation drives every choice and test is measured once.
+- Single seed and one dataset. Repeated seeds, a matched random-search baseline, and the fruits and crop-pest datasets are next before claiming this holds generally.
 
 ## What the search explores
 
-Each design is a JSON config: 2–5 conv blocks; filters 16/32/64/128 per layer; kernels 3/5; block type plain, residual or depthwise-separable; ReLU, GELU or SiLU; BatchNorm, pooling and dropout 0–0.4; image input size 64/96/128. Generation 1 mutates a seed design. Each later generation keeps its best design (the elite) and breeds mutated children from the top half. Fitness on validation is `0.45·acc + 0.25·precision + 0.30·F1 − params/1e6 − 100·latency`. Children inherit a blueprint, never weights.
+Two model families compete in one population (the default `hybrid` search space; `scratch` keeps only the first family):
+
+| Family | Genes the search mutates |
+| --- | --- |
+| **From scratch** (DynamicCNN, random init) | 2–5 conv blocks; filters 16/32/64/128; kernels 3/5; plain, residual or depthwise blocks; ReLU/GELU/SiLU; BatchNorm, pooling, dropout 0–0.4; input 64/96/128 px |
+| **Pretrained backbone** (ImageNet weights, new head) | backbone ResNet-18 / EfficientNet-B0 / MobileNet-V3 Small (plus ResNet-50 / ConvNeXt-Tiny / EfficientNet-V2-S with `--large-backbones`); fine-tune the head only, head + last stage, or everything; learning rate 3e-4 / 1e-3 / 3e-3 (backbone at ×0.1); input 160/192/224 px; standard or TrivialAugment; label smoothing 0 / 0.1; head dropout |
+
+Generation 1 holds the scratch seed design, one seed per backbone and mutations of both. Each later generation keeps its elite and breeds mutated children from the top half. A child can also switch family (scratch → pretrained 10%, pretrained → scratch 5%), recorded in its lineage. Frozen BatchNorm layers keep their ImageNet statistics during training.
+
+After the last generation a **promotion round** re-trains the best two distinct designs for twice the proxy budget and picks the winner from those longer runs, so a design that only starts fast cannot win on a 2-epoch sprint.
+
+Fitness on validation is `0.45·acc + 0.25·precision + 0.30·F1 − max(0, log10(params) − 5) − 100·latency`. The size penalty is logarithmic: one point per 10× growth above 100k weights. The old linear `params/1e6` cost a 25M-weight backbone 25 points and made pretrained models unselectable. Children inherit a blueprint, never weights.
+
+Because every standard baseline backbone is inside the search space, NEUROFORGE's pick can't score below that baseline on **validation**. Test is still measured once, after the choice, so it can land a little above or below.
 
 ## Artifacts
 
@@ -128,5 +146,5 @@ A search never touches the active model. A training run writes its bundle first 
 1. ~~Larger image benchmark (Oxford-IIIT Pet)~~ done above; next ESC-50 for audio, and longer final training for the Pets winner.
 2. Repeated seeds with mean ± spread, and a matched random-search baseline to test whether parent-guided mutation helps.
 3. Grouped splits / near-duplicate audit for datasets with multiple crops of one source image.
-4. Optional "search on top of a pretrained backbone" track, reported separately from from-scratch search.
+4. ~~Search over pretrained backbones and their fine-tuning recipe~~ done (hybrid search space, see above). Next: ensembles of the top designs, kept only if they beat the best single model on validation.
 5. ONNX / Core ML export with measured on-device latency.

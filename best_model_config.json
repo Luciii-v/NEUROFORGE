@@ -1,20 +1,23 @@
 {
+  "family": "pretrained",
+  "backbone": "efficientnet_b0",
+  "finetune": "full",
+  "input_size": 224,
+  "learning_rate": 0.003,
+  "augment": "standard",
+  "label_smoothing": 0.1,
+  "dropout": 0.2,
   "num_layers": 4,
   "filters": [
-    64,
-    64,
-    64,
-    128
+    24,
+    40,
+    112,
+    320
   ],
   "kernel_sizes": [
     3,
-    5,
+    3,
     3,
     3
-  ],
-  "batch_norm": true,
-  "activation": "GELU",
-  "pooling": true,
-  "dropout": 0.0,
-  "block_type": "plain"
+  ]
 }
