@@ -7,6 +7,7 @@ import HolographicSpecimenCard from './components/HolographicSpecimenCard';
 import CinematicSplash from './components/CinematicSplash';
 import MutationLoopPage from './components/MutationLoopPage';
 import soundEngine from './utils/soundEngine';
+import { describeModel } from './components/specimenTopology';
 import { 
   Play, 
   RotateCcw, 
@@ -42,7 +43,8 @@ export default function App() {
   const [soundEnabled, setSoundEnabled] = useState(!soundEngine.isMuted);
   const [lastInference, setLastInference] = useState(null);
   const isMutationLoop = new URLSearchParams(window.location.search).get('view') === 'loop';
-  const [selectedGen, setSelectedGen] = useState(5);
+  const [selectedGen, setSelectedGen] = useState(null);
+  const [previewGen, setPreviewGen] = useState(null); // null = show the serving model
   const [status, setStatus] = useState(null);
   const [historyPayload, setHistoryPayload] = useState(null);
   const [comparison, setComparison] = useState(null);
@@ -313,7 +315,16 @@ export default function App() {
     const candidates = history.filter((item) => Number(item.generation) === Number(selectedGen));
     return candidates.reduce((best, item) => (!best || Number(item.accuracy || 0) > Number(best.accuracy || 0) ? item : best), null);
   }, [history, selectedGen]);
-  const selectedConfig = selectedGenerationRecord?.config || checkpoint.config;
+  // The specimen shows the model that is actually serving predictions, unless the
+  // user is previewing a generation from the trajectory (clearly badged as untrained).
+  const servingConfig = checkpoint.config || null;
+  const servingGeneration = Number((metadata.candidate_id || metadata.best_candidate_id || '').match(/G(\d+)/)?.[1]) || null;
+  const lastGeneration = history.reduce((max, item) => Math.max(max, Number(item.generation) || 0), 0);
+  const previewRecord = previewGen ? history.filter((item) => Number(item.generation) === Number(previewGen))
+    .reduce((best, item) => (!best || Number(item.score || 0) > Number(best.score || 0) ? item : best), null) : null;
+  const specimenMode = previewRecord ? 'preview' : servingConfig && checkpoint.ready !== false ? 'serving' : 'empty';
+  const specimenConfig = previewRecord?.config || servingConfig;
+  const selectedConfig = specimenConfig;
 
   const jumpTo = (id) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
@@ -450,18 +461,25 @@ print(labels[int(probs.argmax())], f"{float(probs.max()):.1%}")
 
            <div className="nf-hero-specimen nf-physics-surface">
             <NeuralCoreCanvas
-              generation={selectedGen}
+              generation={previewGen || servingGeneration || lastGeneration || 1}
               accuracy={bestAcc}
               mutating={mutating}
               isInferring={isInferring}
-              activeConfig={selectedConfig}
-              numClasses={dataset.num_classes || 5}
+              activeConfig={specimenConfig}
+              numClasses={metadata.num_classes || dataset.num_classes || 2}
               latencyMs={latency}
               lastInference={lastInference}
+              mode={specimenMode}
+              modelTitle={specimenConfig ? describeModel(specimenConfig) : ''}
+              datasetLabel={datasetLabel}
+              device={String(status?.device || 'CPU').toUpperCase()}
+              onExitPreview={() => setPreviewGen(null)}
             />
             <div className="nf-specimen-explainer">
               <span>Topology specimen</span>
-              <p>This is the current CNN blueprint made visible: each cluster is a layer, the connecting paths are feature flow, and the green head is the classifying output.</p>
+              <p>{specimenConfig?.family === 'pretrained'
+                ? 'The trained model made visible: the glass box is a backbone pretrained on ImageNet (lit stages were trained on your data, dim ones frozen), the green head is the classifier trained here.'
+                : 'The trained model made visible: each column is a layer and more balls means a wider layer; arcs are skip connections, and the green head picks the class.'}</p>
             </div>
           </div>
         </section>
@@ -487,10 +505,12 @@ print(labels[int(probs.argmax())], f"{float(probs.max()):.1%}")
             <KineticTrajectoryGraph
               generations={generationData}
               baselineAccuracy={baseline.accuracy}
-              currentGen={selectedGen}
+              currentGen={previewGen || servingGeneration || lastGeneration}
               onSelectGen={(g) => {
                 setSelectedGen(g);
-                setSpeech(`Generation ${String(g).padStart(2, '0')} selected. The specimen is morphing to its recorded topology.`);
+                setPreviewGen(g);
+                setSpeech(`Previewing generation ${String(g).padStart(2, '0')}'s best design in the specimen (not trained).`);
+                document.querySelector('.nf-hero-specimen')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
               }}
             />
           </div>

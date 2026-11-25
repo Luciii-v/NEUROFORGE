@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as THREE from 'three';
 import { Layers, Activity, Cpu, Sparkles, Zap, Award } from 'lucide-react';
 import soundEngine from '../utils/soundEngine';
+import { buildTopology } from './specimenTopology';
 
 export default function NeuralCoreCanvas({
   generation = 5,
@@ -12,6 +13,11 @@ export default function NeuralCoreCanvas({
   numClasses = 5,
   latencyMs = null,
   lastInference = null,
+  mode = 'serving',          // 'serving' | 'preview' | 'empty'
+  modelTitle = '',
+  datasetLabel = '',
+  device = 'MPS',
+  onExitPreview = null,
 }) {
   const containerRef = useRef(null);
   const [hoveredNode, setHoveredNode] = useState(null);
@@ -111,54 +117,10 @@ export default function NeuralCoreCanvas({
     const specimenGroup = new THREE.Group();
     scene.add(specimenGroup);
 
-    // --- Dynamic Architecture Topology Builder ---
-    const hasRecordedConfig = Array.isArray(activeConfig?.filters) && activeConfig.filters.length > 0;
-    let layerSpecs = [];
-    if (hasRecordedConfig) {
-      layerSpecs = activeConfig.filters.map((filters, index) => ({
-        name: index === 0 ? 'Stem Conv' : `Conv Block ${index + 1}`,
-        filters,
-        kernel: activeConfig.kernel_sizes?.[index] || 3,
-        act: activeConfig.activation || 'ReLU',
-        nodeCount: Math.max(4, Math.min(10, Math.round(filters / 16) + 3)),
-        label: `L${index + 1} // ${filters} CH`,
-      }));
-      layerSpecs.push({
-        name: 'Classifier Head',
-        filters: numClasses,
-        kernel: 1,
-        act: 'Softmax',
-        nodeCount: Math.max(3, Math.min(6, numClasses)),
-        label: `HEAD // ${numClasses} CLS`,
-      });
-    } else if (generation === 1) {
-      layerSpecs = [
-        { name: 'Stem Conv', filters: 16, kernel: 3, act: 'ReLU', nodeCount: 4, label: 'L1 // 16 CH' },
-        { name: 'Feature Conv', filters: 32, kernel: 3, act: 'ReLU', nodeCount: 5, label: 'L2 // 32 CH' },
-        { name: 'Classifier Head', filters: numClasses, kernel: 1, act: 'Softmax', nodeCount: 3, label: `HEAD // ${numClasses} CLS` },
-      ];
-    } else if (generation === 2) {
-      layerSpecs = [
-        { name: 'Stem Conv', filters: 32, kernel: 3, act: 'ReLU', nodeCount: 5, label: 'L1 // 32 CH' },
-        { name: 'Feature Conv', filters: 64, kernel: 3, act: 'ReLU', nodeCount: 6, label: 'L2 // 64 CH' },
-        { name: 'Classifier Head', filters: numClasses, kernel: 1, act: 'Softmax', nodeCount: 3, label: `HEAD // ${numClasses} CLS` },
-      ];
-    } else if (generation === 3) {
-      layerSpecs = [
-        { name: 'Stem Conv', filters: 32, kernel: 3, act: 'ReLU', nodeCount: 5, label: 'L1 // 32 CH' },
-        { name: 'Conv Block 2', filters: 64, kernel: 3, act: 'ReLU', nodeCount: 7, label: 'L2 // 64 CH' },
-        { name: 'Conv Block 3', filters: 128, kernel: 3, act: 'ReLU', nodeCount: 8, label: 'L3 // 128 CH' },
-        { name: 'Classifier Head', filters: numClasses, kernel: 1, act: 'Softmax', nodeCount: 4, label: `HEAD // ${numClasses} CLS` },
-      ];
-    } else {
-      layerSpecs = [
-        { name: 'Stem Conv', filters: 16, kernel: 3, act: 'ReLU', nodeCount: 5, label: 'L1 // 16 CH' },
-        { name: 'Bottleneck Conv', filters: 128, kernel: 3, act: 'ReLU', nodeCount: 8, label: 'L2 // 128 CH' },
-        { name: 'Classifier Head', filters: numClasses, kernel: 1, act: 'Softmax', nodeCount: 4, label: `HEAD // ${numClasses} CLS` },
-      ];
-    }
-
-    const layerSpacing = layerSpecs.length > 3 ? 2.6 : 3.4;
+    // --- Topology from the real config (see specimenTopology.js for the encoding) ---
+    const topology = buildTopology(activeConfig, numClasses);
+    const layerSpecs = topology.columns;
+    const layerSpacing = layerSpecs.length > 1 ? Math.min(3.1, 13 / (layerSpecs.length - 1)) : 0;
     const nodeSpheres = [];
     const layerNodeMeshes = [];
     const plinthMeshes = [];
@@ -192,6 +154,17 @@ export default function NeuralCoreCanvas({
       clearcoat: 1.0,
     });
 
+    const frozenMat = new THREE.MeshPhysicalMaterial({
+      color: 0x8a94a3, emissive: 0x1e293b, emissiveIntensity: 0.2,
+      roughness: 0.5, metalness: 0.2, transparent: true, opacity: 0.55,
+    });
+    const depthwiseMat = new THREE.MeshPhysicalMaterial({
+      color: 0xe2e8f0, emissive: 0x38bdf8, emissiveIntensity: 0.5, wireframe: true,
+    });
+    const inputMat = new THREE.MeshPhysicalMaterial({
+      color: 0xcbd5e1, emissive: 0x334155, emissiveIntensity: 0.3, roughness: 0.4, metalness: 0.2,
+    });
+
     // Layer Plinth (Frosted crystal floor pedestals)
     const plinthGeo = new THREE.CylinderGeometry(1.4, 1.4, 0.03, 32);
     const plinthMat = new THREE.MeshPhysicalMaterial({
@@ -210,37 +183,45 @@ export default function NeuralCoreCanvas({
     // Build 3D Specimen Lattice
     layerSpecs.forEach((spec, lIdx) => {
       const x = (lIdx - (layerSpecs.length - 1) / 2) * layerSpacing;
-      const count = spec.nodeCount;
+      const count = spec.count;
       const currentLayerNodes = [];
 
       const plinth = new THREE.Mesh(plinthGeo, plinthMat.clone());
       plinth.position.set(x, -2.5, 0);
+      plinth.scale.setScalar(0.55 + Math.min(1, count / 12) * 0.5);
       specimenGroup.add(plinth);
       plinthMeshes.push(plinth);
 
+      // Wider layers get a wider ring; pooled (deeper) layers shrink like the feature map does.
+      const radius = (0.55 + count * 0.095) * (spec.shrink || 1);
+      const nodeScale = spec.kind === 'input' ? 0.7 : count > 10 ? 0.78 : 1;
       for (let nIdx = 0; nIdx < count; nIdx++) {
-        const radius = 1.7;
         const angle = (nIdx / count) * Math.PI * 2 + lIdx * 0.45;
-        const y = Math.sin(angle) * radius * (0.85 + (nIdx % 2) * 0.15);
+        const y = Math.sin(angle) * radius;
         const z = Math.cos(angle) * radius * 0.75;
 
-        const isChampionLayer = lIdx === layerSpecs.length - 1;
-        const isCoreActive = lIdx === 1 && nIdx === 2;
-        const nodeMat = isChampionLayer ? championMat.clone() : isCoreActive ? activeMat.clone() : defaultMat.clone();
+        const isHead = spec.kind === 'head';
+        const nodeMat = isHead ? championMat.clone()
+          : spec.kind === 'input' ? inputMat.clone()
+          : spec.kind === 'stage' && !spec.trainable ? frozenMat.clone()
+          : spec.depthwise ? depthwiseMat.clone()
+          : spec.kind === 'stage' ? activeMat.clone()
+          : defaultMat.clone();
 
         const mesh = new THREE.Mesh(sphereGeo, nodeMat);
         mesh.position.set(x, y, z);
+        mesh.scale.setScalar(nodeScale);
         mesh.userData = {
           layerIndex: lIdx,
           nodeIndex: nIdx,
-          spec: spec,
+          spec,
           basePos: new THREE.Vector3(x, y, z),
-          baseScale: 1.0,
+          baseScale: nodeScale,
           offset: new THREE.Vector3(),
           velocity: new THREE.Vector3(),
           fieldStrength: 0,
-          pulseBoost: 0, // dynamic energy spike
-          baseEmissive: isChampionLayer ? 1.6 : isCoreActive ? 1.4 : 0.35,
+          pulseBoost: 0,
+          baseEmissive: isHead ? 1.6 : spec.kind === 'stage' ? (spec.trainable ? 1.1 : 0.15) : spec.kind === 'input' ? 0.25 : 0.35,
         };
 
         specimenGroup.add(mesh);
@@ -248,6 +229,33 @@ export default function NeuralCoreCanvas({
         currentLayerNodes.push(mesh);
       }
       layerNodeMeshes.push(currentLayerNodes);
+    });
+
+    // Pretrained backbone: a glass module around the borrowed stages.
+    if (topology.backbone) {
+      const { first, last } = topology.backbone;
+      const xFirst = (first - (layerSpecs.length - 1) / 2) * layerSpacing;
+      const xLast = (last - (layerSpecs.length - 1) / 2) * layerSpacing;
+      const boxGeo = new THREE.BoxGeometry(xLast - xFirst + 1.6, 4.4, 3.4);
+      const glass = new THREE.Mesh(boxGeo, new THREE.MeshPhysicalMaterial({
+        color: 0x7dd3fc, transparent: true, opacity: 0.07, roughness: 0.1, metalness: 0, depthWrite: false,
+      }));
+      glass.position.set((xFirst + xLast) / 2, 0, 0);
+      specimenGroup.add(glass);
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(boxGeo), new THREE.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.45 }));
+      edges.position.copy(glass.position);
+      specimenGroup.add(edges);
+    }
+
+    // Residual blocks: an arc skipping over each block (input of the block -> its output).
+    layerSpecs.forEach((spec, lIdx) => {
+      if (!spec.residual || lIdx === 0) return;
+      const x0 = (lIdx - 1 - (layerSpecs.length - 1) / 2) * layerSpacing;
+      const x1 = (lIdx - (layerSpecs.length - 1) / 2) * layerSpacing;
+      const top = 2.4;
+      const curve = new THREE.QuadraticBezierCurve3(new THREE.Vector3(x0, top - 0.4, 0), new THREE.Vector3((x0 + x1) / 2, top + 0.9, 0), new THREE.Vector3(x1, top - 0.4, 0));
+      const arc = new THREE.Line(new THREE.BufferGeometry().setFromPoints(curve.getPoints(24)), new THREE.LineBasicMaterial({ color: 0xd4ed42, transparent: true, opacity: 0.85 }));
+      specimenGroup.add(arc);
     });
 
     // Synaptic Fiber-Optic Splines
@@ -264,15 +272,17 @@ export default function NeuralCoreCanvas({
       opacity: 0.95,
     });
 
+    // Each node connects to the ~3 nodes at the matching height in the next layer:
+    // reads as feature flow without thousands of lines once layers are wide.
     for (let l = 0; l < layerNodeMeshes.length - 1; l++) {
       const currL = layerNodeMeshes[l];
       const nextL = layerNodeMeshes[l + 1];
-
       for (let i = 0; i < currL.length; i++) {
-        for (let j = 0; j < nextL.length; j++) {
-          const isActive = (l === 0 && i === 1 && j === 2) || (l === 1 && i === 2 && j === 1);
-          const points = [currL[i].position, nextL[j].position];
-          const lineGeo = new THREE.BufferGeometry().setFromPoints(points);
+        const centre = Math.round((i / currL.length) * nextL.length);
+        for (let k = -1; k <= 1; k++) {
+          const j = (centre + k + nextL.length) % nextL.length;
+          const isActive = l === 0 && k === 0;
+          const lineGeo = new THREE.BufferGeometry().setFromPoints([currL[i].position, nextL[j].position]);
           const line = new THREE.Line(lineGeo, isActive ? activeSynapseMat : synapseMat);
           specimenGroup.add(line);
           synapseLines.push({ line, from: currL[i], to: nextL[j], layerIndex: l });
@@ -357,6 +367,12 @@ export default function NeuralCoreCanvas({
     let winnerShockwaveEnergy = 0;
     const winnerShockwaveOrigin = new THREE.Vector3();
 
+    // Render pacing: full frame rate while something is happening, ~24 fps when idle,
+    // and no rendering at all while the specimen is off-screen or the tab is hidden.
+    let lastInteraction = performance.now();
+    let lastRender = 0;
+    let onScreen = true;
+
     // Wave Progression State
     const waveState = {
       active: false,
@@ -368,6 +384,8 @@ export default function NeuralCoreCanvas({
 
     // Public method to trigger the synaptic light cascade
     const triggerSynapticWave = (inferenceData = null) => {
+      if (layerNodeMeshes.length < 2) return;
+      lastInteraction = performance.now();
       waveState.active = true;
       waveState.progress = 0;
       waveState.lastSoundLayer = -1;
@@ -430,6 +448,7 @@ export default function NeuralCoreCanvas({
     };
 
     const onPointerMove = (e) => {
+      lastInteraction = performance.now();
       const rect = containerRef.current.getBoundingClientRect();
       const x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       const y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -453,6 +472,7 @@ export default function NeuralCoreCanvas({
     };
 
     const onPointerDown = (e) => {
+      lastInteraction = performance.now();
       isDragging = true;
       lastMousePos = { x: e.clientX, y: e.clientY };
       updatePointerLocal();
@@ -488,8 +508,14 @@ export default function NeuralCoreCanvas({
     let lastTime = performance.now();
 
     const animate = (currentTime) => {
+      animationId = null;
+      if (!onScreen || document.hidden) return;
       animationId = requestAnimationFrame(animate);
-      const delta = (currentTime - lastTime) * 0.001;
+      const busy = isDragging || waveState.active || shockwaveEnergy > 0 || winnerShockwaveEnergy > 0
+        || mutatingRef.current || isInferringRef.current || currentTime - lastInteraction < 2500;
+      if (!busy && currentTime - lastRender < 42) return;
+      lastRender = currentTime;
+      const delta = Math.min((currentTime - lastTime) * 0.001, 0.1);
       lastTime = currentTime;
 
       // Spring-based Inertia
@@ -648,8 +674,9 @@ export default function NeuralCoreCanvas({
       const hit = intersects[0]?.object || null;
 
       nodeSpheres.forEach((node) => {
-        const fieldScale = 1 + node.userData.fieldStrength * 0.12 + (node.userData.pulseBoost || 0) * 0.28;
-        const hoverScale = node === hit ? 1.35 : fieldScale;
+        const own = node.userData.baseScale || 1;
+        const fieldScale = own * (1 + node.userData.fieldStrength * 0.12 + (node.userData.pulseBoost || 0) * 0.28);
+        const hoverScale = node === hit ? own * 1.35 : fieldScale;
         node.scale.lerp(new THREE.Vector3(hoverScale, hoverScale, hoverScale), 0.15);
       });
 
@@ -665,6 +692,19 @@ export default function NeuralCoreCanvas({
     };
 
     animationId = requestAnimationFrame(animate);
+
+    const resume = () => {
+      if (onScreen && !document.hidden && animationId === null) {
+        lastTime = performance.now();
+        animationId = requestAnimationFrame(animate);
+      }
+    };
+    const visibilityObserver = new IntersectionObserver(([entry]) => {
+      onScreen = entry.isIntersecting;
+      resume();
+    }, { threshold: 0.05 });
+    visibilityObserver.observe(containerRef.current);
+    document.addEventListener('visibilitychange', resume);
 
     // --- Handle Resize & Container Sizing ---
     const handleResize = () => {
@@ -696,18 +736,20 @@ export default function NeuralCoreCanvas({
 
     return () => {
       resizeObserver.disconnect();
+      visibilityObserver.disconnect();
+      document.removeEventListener('visibilitychange', resume);
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('pointerup', onPointerUp);
       domElement.removeEventListener('pointermove', onPointerMove);
       domElement.removeEventListener('pointerdown', onPointerDown);
       domElement.removeEventListener('pointerleave', onPointerLeave);
-      cancelAnimationFrame(animationId);
+      if (animationId) cancelAnimationFrame(animationId);
       if (containerRef.current && domElement) {
         containerRef.current.removeChild(domElement);
       }
       renderer.dispose();
     };
-  }, [generation, configSignature, numClasses]);
+  }, [configSignature, numClasses]);
 
   return (
     <div className="relative w-full h-[460px] md:h-[540px] cursor-grab active:cursor-grabbing select-none overflow-hidden rounded-3xl bg-radial from-[#0e1320]/60 via-[#06080d] to-[#040507] border border-white/[0.08] shadow-[0_25px_60px_rgba(0,0,0,0.8)] backdrop-blur-2xl">
@@ -717,14 +759,31 @@ export default function NeuralCoreCanvas({
       {/* Floating Micro-HUD Coordinates */}
       <div className="absolute top-5 left-6 pointer-events-none flex items-center gap-3 font-mono text-[11px] text-zinc-400">
         <span className={`w-2.5 h-2.5 rounded-full ${waveActive ? 'bg-cyan-400 shadow-[0_0_12px_#00f0ff] animate-ping' : 'bg-emerald-400 shadow-[0_0_10px_#10b981]'}`} />
-        <span className="text-zinc-200 font-semibold tracking-wider uppercase">
-          TOPOLOGY SPECIMEN // GEN {generation}
+        <span className={`font-semibold tracking-wider uppercase px-1.5 py-0.5 rounded ${mode === 'preview' ? 'bg-amber-400/15 text-amber-300' : 'text-zinc-200'}`}>
+          {mode === 'preview' ? `Preview · gen ${generation} best · not trained` : mode === 'empty' ? 'No trained model yet' : 'Serving model'}
         </span>
-        <span className="text-zinc-600">/</span>
-        <span className="text-emerald-400 font-bold tracking-tight">
-          {accuracy}% HELD-OUT ACC
-        </span>
+        {mode === 'serving' && accuracy !== '—' && (
+          <>
+            <span className="text-zinc-600">/</span>
+            <span className="text-emerald-400 font-bold tracking-tight">{accuracy}% TEST ACC</span>
+          </>
+        )}
       </div>
+      {(modelTitle || datasetLabel) && (
+        <div className="absolute top-11 left-6 pointer-events-none font-mono text-[11px] text-zinc-400 max-w-[70%]">
+          <span className="text-zinc-200">{modelTitle}</span>{datasetLabel ? <span> · {datasetLabel}</span> : null}
+        </div>
+      )}
+      {mode === 'preview' && onExitPreview && (
+        <button onClick={onExitPreview} className="absolute top-[4.25rem] left-6 z-20 font-mono text-[10px] uppercase tracking-wider px-3 py-1 rounded-full border border-white/15 text-zinc-200 hover:border-white/40 bg-white/[0.04]">
+          ← Back to serving model
+        </button>
+      )}
+      {mode === 'empty' && (
+        <div className="absolute inset-0 grid place-items-center pointer-events-none font-mono text-xs text-zinc-400 text-center px-8">
+          Run a search and train the winner; its architecture appears here.
+        </div>
+      )}
 
       {/* Manual Pulse Tensor Trigger Button */}
       <div className="absolute top-5 right-6 z-20 flex items-center gap-2">
@@ -756,12 +815,14 @@ export default function NeuralCoreCanvas({
           }}
         >
           <div className="text-[10px] text-cyan-400 font-bold uppercase tracking-wider mb-0.5">
-            {hoveredNode.spec?.name} (L{hoveredNode.layerIndex + 1})
+            {hoveredNode.spec?.name}
           </div>
           <div className="flex items-center gap-3 text-zinc-300 text-[11px]">
-            <span>CHANNELS: <strong className="text-white">{hoveredNode.spec?.filters}</strong></span>
-            <span>KERNEL: <strong className="text-white">{hoveredNode.spec?.kernel}×{hoveredNode.spec?.kernel}</strong></span>
-            <span>ACT: <strong className="text-emerald-400">{hoveredNode.spec?.act}</strong></span>
+            <span>{hoveredNode.spec?.kind === 'head' ? 'CLASSES' : 'CHANNELS'}: <strong className="text-white">{hoveredNode.spec?.filters}</strong></span>
+            {typeof hoveredNode.spec?.kernel === 'number' && hoveredNode.spec?.kind !== 'head' && (
+              <span>KERNEL: <strong className="text-white">{hoveredNode.spec.kernel}×{hoveredNode.spec.kernel}</strong></span>
+            )}
+            <span><strong className="text-emerald-400">{hoveredNode.spec?.act}</strong></span>
           </div>
         </div>
       )}
@@ -786,20 +847,27 @@ export default function NeuralCoreCanvas({
         <div className="flex flex-wrap items-center gap-4 text-zinc-400">
           <div className="flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-zinc-300" />
-            <span className="text-zinc-300">Conv2D Plinth</span>
+            <span className="text-zinc-300">Column = layer · more balls = wider</span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <span className={`w-2 h-2 rounded-full ${waveActive ? 'bg-cyan-300 shadow-[0_0_12px_#00f0ff]' : 'bg-cyan-400 shadow-[0_0_8px_#00f0ff]'}`} />
-            <span className="text-cyan-300">Active Synapse</span>
-          </div>
+          {activeConfig?.family === 'pretrained' ? (
+            <div className="flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-sm border border-sky-300" />
+              <span className="text-sky-300">Glass box = pretrained backbone (lit = trained here, dim = frozen)</span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1.5">
+              <span className="w-3 h-0.5 bg-lime-300" />
+              <span className="text-lime-300">Arc = skip connection</span>
+            </div>
+          )}
           <div className="flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#10b981]" />
-            <span className="text-emerald-300">Classifier Head</span>
+            <span className="text-emerald-300">Head · {numClasses} classes</span>
           </div>
         </div>
 
         <div className="text-zinc-500 font-mono text-[11px] shrink-0">
-          TENSOR LATENCY: <span className="text-cyan-400 font-bold">{latencyMs || '—'}</span> (MPS)
+          LATENCY: <span className="text-cyan-400 font-bold">{latencyMs || '—'}</span> ({device})
         </div>
       </div>
     </div>
