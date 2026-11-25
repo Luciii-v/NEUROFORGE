@@ -1,6 +1,6 @@
 {
   "model_type": "manual_baseline",
-  "run_id": "20261125T091327Z",
+  "run_id": "20261125T101351Z",
   "budget": "2 proxy epochs",
   "evaluation_split": "valid",
   "config": {
@@ -90,12 +90,12 @@
     "scheduler": null,
     "loss": "class-weighted cross-entropy"
   },
-  "training_time_seconds": 12.802085161209106,
-  "inference_latency_seconds": 0.9926209449768066,
-  "inference_latency_per_sample_seconds": 0.0004713299833698037,
+  "training_time_seconds": 12.120743751525879,
+  "inference_latency_seconds": 0.937596321105957,
+  "inference_latency_per_sample_seconds": 0.0004452024316742436,
   "num_classes": 6,
   "seed": 42,
   "config_hash": "e446a9d0cdeab3aa",
-  "score": 61.09921214276004,
+  "score": 61.10182489792959,
   "status": "evaluated"
 }

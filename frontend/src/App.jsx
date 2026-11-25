@@ -477,9 +477,9 @@ print(labels[int(probs.argmax())], f"{float(probs.max()):.1%}")
             />
             <div className="nf-specimen-explainer">
               <span>Topology specimen</span>
-              <p>{specimenConfig?.family === 'pretrained'
-                ? 'The trained model made visible: the glass box is a backbone pretrained on ImageNet (lit stages were trained on your data, dim ones frozen), the green head is the classifier trained here.'
-                : 'The trained model made visible: each column is a layer and more balls means a wider layer; arcs are skip connections, and the green head picks the class.'}</p>
+              <p>{specimenMode === 'preview'
+                ? 'A design from the search, shown for comparison. It has not been trained; the serving model is unchanged.'
+                : 'This is the model currently answering predictions in the live specimen chamber.'}</p>
             </div>
           </div>
         </section>

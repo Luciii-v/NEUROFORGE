@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
-  "run_id": "20261125T091327Z",
-  "run_dir": "/Users/mahathavivaanveer/Developer/NEUROFORGE/runs/20261125T091327Z",
+  "run_id": "20261125T101351Z",
+  "run_dir": "/Users/mahathavivaanveer/Developer/NEUROFORGE/runs/20261125T101351Z",
   "seed": 42,
   "generations": 3,
   "generations_completed": 2,
@@ -57,7 +57,7 @@
   "split_strategy": "stratified_imagefolder",
   "evaluation_split": "valid",
   "objective": "0.45*accuracy + 0.25*precision + 0.30*f1 - max(0, log10(params) - 5) - latency_per_sample*100 (validation split)",
-  "best_candidate_id": "20261125T091327Z-G02-C04",
+  "best_candidate_id": "20261125T101351Z-G02-C04",
   "best_config": {
     "family": "pretrained",
     "backbone": "efficientnet_b0",
@@ -87,12 +87,12 @@
     "recall": 93.37469935417175,
     "f1": 93.31193566322327,
     "parameters": 4015234,
-    "score": 91.25069950190955
+    "score": 91.31366993550246
   },
   "best_config_hash": "3ac8a0a8bf4ee4f5",
   "manual_baseline": {
     "model_type": "manual_baseline",
-    "run_id": "20261125T091327Z",
+    "run_id": "20261125T101351Z",
     "budget": "2 proxy epochs",
     "evaluation_split": "valid",
     "config": {
@@ -182,13 +182,13 @@
       "scheduler": null,
       "loss": "class-weighted cross-entropy"
     },
-    "training_time_seconds": 12.802085161209106,
-    "inference_latency_seconds": 0.9926209449768066,
-    "inference_latency_per_sample_seconds": 0.0004713299833698037,
+    "training_time_seconds": 12.120743751525879,
+    "inference_latency_seconds": 0.937596321105957,
+    "inference_latency_per_sample_seconds": 0.0004452024316742436,
     "num_classes": 6,
     "seed": 42,
     "config_hash": "e446a9d0cdeab3aa",
-    "score": 61.09921214276004,
+    "score": 61.10182489792959,
     "status": "evaluated"
   },
   "comparison": {

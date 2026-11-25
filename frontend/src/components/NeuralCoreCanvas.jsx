@@ -194,7 +194,7 @@ export default function NeuralCoreCanvas({
 
       // Wider layers get a wider ring; pooled (deeper) layers shrink like the feature map does.
       const radius = (0.55 + count * 0.095) * (spec.shrink || 1);
-      const nodeScale = spec.kind === 'input' ? 0.7 : count > 10 ? 0.78 : 1;
+      const nodeScale = spec.kind === 'input' ? 0.7 : count > 11 ? 0.6 : count > 8 ? 0.72 : count > 5 ? 0.86 : 1;
       for (let nIdx = 0; nIdx < count; nIdx++) {
         const angle = (nIdx / count) * Math.PI * 2 + lIdx * 0.45;
         const y = Math.sin(angle) * radius;
@@ -234,19 +234,51 @@ export default function NeuralCoreCanvas({
     const maxColumnRadius = layerSpecs.reduce((m, spec) => Math.max(m, (0.55 + spec.count * 0.095) * (spec.shrink || 1)), 1);
     const fitCamera = (aspect) => {
       const tanHalf = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
-      const halfWidth = ((layerSpecs.length - 1) * layerSpacing) / 2 + maxColumnRadius + 0.8;
-      const halfHeight = Math.max(maxColumnRadius, 2.2) + 1.4; // room for skip arcs and plinths
-      camera.position.z = Math.max(halfHeight / tanHalf, halfWidth / (tanHalf * aspect)) + 1.2;
+      const halfWidth = ((layerSpecs.length - 1) * layerSpacing) / 2 + maxColumnRadius + 0.35;
+      const halfHeight = Math.max(maxColumnRadius, 2.2) + 1.5; // room for arcs above and labels below
+      camera.position.z = Math.max(halfHeight / tanHalf, halfWidth / (tanHalf * aspect)) + 0.5;
       camera.updateProjectionMatrix();
     };
     fitCamera(width / height);
+
+    // Small labels under each column so the model reads at a glance.
+    const makeLabel = (text, color) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 512; canvas.height = 96;
+      const ctx = canvas.getContext('2d');
+      ctx.font = '500 40px "IBM Plex Mono", monospace';
+      ctx.fillStyle = color;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text, 256, 48);
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true, depthWrite: false }));
+      sprite.scale.set(2.4, 0.45, 1);
+      return sprite;
+    };
+    layerSpecs.forEach((spec, lIdx) => {
+      const x = (lIdx - (layerSpecs.length - 1) / 2) * layerSpacing;
+      const text = spec.kind === 'input' ? 'input'
+        : spec.kind === 'head' ? `${spec.filters} classes`
+        : spec.kind === 'stage' ? `stage ${lIdx} · ${spec.filters}ch`
+        : `${spec.filters}ch · ${spec.kernel}×${spec.kernel}`;
+      const label = makeLabel(text, spec.kind === 'head' ? '#6ee7b7' : spec.kind === 'stage' && !spec.trainable ? '#64748b' : '#cbd5e1');
+      label.position.set(x, -maxColumnRadius - 1.0, 0);
+      specimenGroup.add(label);
+    });
 
     // Pretrained backbone: a glass module around the borrowed stages.
     if (topology.backbone) {
       const { first, last } = topology.backbone;
       const xFirst = (first - (layerSpecs.length - 1) / 2) * layerSpacing;
       const xLast = (last - (layerSpecs.length - 1) / 2) * layerSpacing;
-      const boxGeo = new THREE.BoxGeometry(xLast - xFirst + 1.6, 4.4, 3.4);
+      const stageRadius = layerSpecs.slice(first, last + 1)
+        .reduce((m, spec) => Math.max(m, (0.55 + spec.count * 0.095) * (spec.shrink || 1)), 1);
+      const pad = 0.75; // ball radius plus breathing room
+      const boxGeo = new THREE.BoxGeometry(
+        layerSpacing * 0.8 + (xLast - xFirst) + pad,
+        stageRadius * 2 + pad * 2,
+        stageRadius * 1.5 + pad * 2,
+      );
       const glass = new THREE.Mesh(boxGeo, new THREE.MeshPhysicalMaterial({
         color: 0x7dd3fc, transparent: true, opacity: 0.07, roughness: 0.1, metalness: 0, depthWrite: false,
       }));
