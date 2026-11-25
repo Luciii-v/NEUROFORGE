@@ -2216,3 +2216,39 @@ input:focus-visible {
 }
 .nf-loop-success { border-color: rgba(31, 138, 76, 0.45); background: rgba(31, 138, 76, 0.08); }
 .nf-loop-notice { border-color: rgba(36, 72, 218, 0.45); background: rgba(36, 72, 218, 0.07); }
+
+/* Hero: copy as a two-part band on top (headline left; lede, actions and run
+   info right), specimen full width underneath so the whole model fits. */
+.nf-hero {
+  grid-template-columns: 1fr;
+  gap: clamp(2.5rem, 5vw, 4.5rem);
+  min-height: auto;
+  padding-top: clamp(3.5rem, 7vw, 6.5rem);
+}
+.nf-hero-copy {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(18rem, 1fr);
+  grid-template-areas:
+    "kicker  ."
+    "title   lede"
+    "title   actions"
+    "title   foot";
+  column-gap: clamp(2rem, 6vw, 6rem);
+  align-items: end;
+}
+.nf-hero-copy > .nf-kicker { grid-area: kicker; }
+.nf-hero-copy > h1 { grid-area: title; align-self: end; }
+.nf-hero-copy > .nf-hero-lede { grid-area: lede; margin-top: 0; }
+.nf-hero-copy > .nf-hero-actions { grid-area: actions; margin-top: 1.6rem; }
+.nf-hero-copy > .nf-hero-footnote { grid-area: foot; margin-top: 1.8rem; }
+.nf-hero-specimen { width: 100%; transform: rotate(0.35deg); }
+.nf-is-entered .nf-hero-specimen:not(.nf-opening-specimen) {
+  transform: translateY(var(--nf-specimen-drift, 0px)) rotate(0.35deg);
+}
+@media (max-width: 900px) {
+  .nf-hero-copy {
+    grid-template-columns: 1fr;
+    grid-template-areas: "kicker" "title" "lede" "actions" "foot";
+  }
+  .nf-hero-copy > .nf-hero-lede { margin-top: 1.6rem; }
+}

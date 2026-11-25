@@ -231,6 +231,16 @@ export default function NeuralCoreCanvas({
       layerNodeMeshes.push(currentLayerNodes);
     });
 
+    const maxColumnRadius = layerSpecs.reduce((m, spec) => Math.max(m, (0.55 + spec.count * 0.095) * (spec.shrink || 1)), 1);
+    const fitCamera = (aspect) => {
+      const tanHalf = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+      const halfWidth = ((layerSpecs.length - 1) * layerSpacing) / 2 + maxColumnRadius + 0.8;
+      const halfHeight = Math.max(maxColumnRadius, 2.2) + 1.4; // room for skip arcs and plinths
+      camera.position.z = Math.max(halfHeight / tanHalf, halfWidth / (tanHalf * aspect)) + 1.2;
+      camera.updateProjectionMatrix();
+    };
+    fitCamera(width / height);
+
     // Pretrained backbone: a glass module around the borrowed stages.
     if (topology.backbone) {
       const { first, last } = topology.backbone;
@@ -713,7 +723,7 @@ export default function NeuralCoreCanvas({
       const h = containerRef.current.clientHeight;
       if (w > 0 && h > 0) {
         camera.aspect = w / h;
-        camera.updateProjectionMatrix();
+        fitCamera(w / h);
         renderer.setSize(w, h);
       }
     };
@@ -725,7 +735,7 @@ export default function NeuralCoreCanvas({
         const { width: w, height: h } = entry.contentRect;
         if (w > 0 && h > 0) {
           camera.aspect = w / h;
-          camera.updateProjectionMatrix();
+          fitCamera(w / h);
           renderer.setSize(w, h);
         }
       }
