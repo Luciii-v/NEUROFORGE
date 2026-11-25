@@ -15,7 +15,7 @@ else
     PYTHON=python3
     echo "[*] No .venv found; using $(command -v python3). Recommended: python3.12 -m venv .venv"
 fi
-if ! "$PYTHON" -c "import uvicorn, fastapi, torch, torchvision, PIL, multipart" 2>/dev/null; then
+if ! "$PYTHON" -c "import uvicorn, fastapi, torch, websockets, torchvision, PIL, multipart" 2>/dev/null; then
     echo "[!] $PYTHON is missing the studio dependencies. Run: $PYTHON -m pip install -r requirements.txt"
     exit 1
 fi

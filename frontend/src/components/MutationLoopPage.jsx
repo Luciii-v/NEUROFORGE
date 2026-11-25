@@ -67,6 +67,9 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, scrol
   const [path, setPath] = useState('');
   const [busyDataset, setBusyDataset] = useState(false);
   const [datasetError, setDatasetError] = useState('');
+  const [datasetNotice, setDatasetNotice] = useState('');
+  const [searchError, setSearchError] = useState('');
+  const [searchNotice, setSearchNotice] = useState('');
   const [search, setSearch] = useState(initialSearch);
   const [searching, setSearching] = useState(false);
   const [searchStage, setSearchStage] = useState('ready');
@@ -139,7 +142,11 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, scrol
 
   const workspace = status?.workspace || {};
   const dataset = workspace.dataset_metadata || historyPayload.metadata?.dataset || null;
-  const history = liveCandidates.length ? liveCandidates : (historyPayload.history || []);
+  // A saved search is only shown when it was run on the dataset that is mounted now.
+  const savedSearchRoot = historyPayload.search?.dataset?.dataset_root || '';
+  const mountedRoot = dataset?.dataset_root || workspace.dataset_dir || '';
+  const savedSearchMatches = Boolean(savedSearchRoot && mountedRoot && savedSearchRoot === mountedRoot);
+  const history = liveCandidates.length ? liveCandidates : (savedSearchMatches ? (historyPayload.history || []) : []);
   const generations = useMemo(() => {
     const byGeneration = new Map();
     history.forEach((candidate) => {
@@ -193,7 +200,7 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, scrol
       || history.reduce((best, candidate) => (!best || Number(candidate.score || 0) > Number(best.score || 0) ? candidate : best), null);
   }, [history, historyPayload]);
   const championId = champion?.candidate_id;
-  const savedSearch = historyPayload.search || {};
+  const savedSearch = savedSearchMatches ? (historyPayload.search || {}) : {};
   const activeCandidateId = status?.active_model?.candidate_id;
   const activeIsChampion = Boolean(trainedForActiveDataset && championId && activeCandidateId === championId);
   const deviceLabel = String(status?.device || 'CPU').toUpperCase();
@@ -252,19 +259,32 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, scrol
     return payload;
   };
 
+  const describeMounted = (meta) => {
+    if (!meta) return 'Dataset mounted.';
+    const name = (meta.dataset_root || '').split('/').filter(Boolean).slice(-2).join('/');
+    const split = meta.splits ? ` Split: ${meta.splits.train} train / ${meta.splits.valid} validation / ${meta.splits.test} test.` : '';
+    return `Mounted ${name}: ${Number(meta.num_samples || 0).toLocaleString()} ${meta.modality === 'audio' ? 'clips' : 'images'} in ${meta.num_classes} classes.${split} Next: set a budget below and start a search.`;
+  };
+
   const mountPath = async () => {
     if (!path.trim()) return;
     setBusyDataset(true);
     setDatasetError('');
+    setDatasetNotice('');
     try {
-      await readResponse(await fetch('/api/dataset/load', {
+      const payload = await readResponse(await fetch('/api/dataset/load', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: path.trim() }),
       }));
+      setDatasetNotice(describeMounted(payload.metadata));
+      setLiveCandidates([]);
+      setSearchNotice('');
+      setSearchError('');
+      setSearchStage('ready');
       await refresh();
     } catch (error) {
-      setDatasetError(error.message);
+      setDatasetError(`Could not mount that folder: ${error.message}`);
     } finally {
       setBusyDataset(false);
     }
@@ -314,6 +334,9 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, scrol
     setSearching(true);
     setSearchStage('connecting');
     setLiveCandidates([]);
+    setSearchError('');
+    setSearchNotice('Connecting to the search engine…');
+    let finished = false;
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const socket = new WebSocket(`${protocol}//${window.location.host}/ws/search`);
     socketRef.current = socket;
@@ -329,7 +352,11 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, scrol
     };
     socket.onmessage = (event) => {
       const message = JSON.parse(event.data);
-      if (message.type === 'started') setSearchStage('evaluating');
+      if (message.type === 'started') {
+        setSearchStage('evaluating');
+        const cfg = message.config || {};
+        setSearchNotice(`Search started on ${(dataset.dataset_root || '').split('/').filter(Boolean).slice(-2).join('/')}: ${cfg.generations} generations × ${cfg.population} designs, ${cfg.proxy_epochs} epochs each. Each design appears below as soon as it finishes.`);
+      }
       if (message.type === 'candidate_evaluated') {
         setSearchStage('evaluating');
         setCurrentGeneration(Number(message.data.generation || 1));
@@ -342,21 +369,35 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, scrol
         soundEngine.championChord(false);
       }
       if (message.type === 'search_completed') {
+        finished = true;
+        setSearchNotice(message.stopped_early ? 'Search stopped. The best design so far is kept below.' : 'Search finished. The winner is crowned below; train it in 03 / ship.');
         setSearchStage(message.stopped_early ? 'stopped' : 'complete');
         setSearching(false);
         soundEngine.championChord(true);
         refresh();
       }
       if (message.type === 'error') {
-        setSearchStage(message.message);
+        finished = true;
+        setSearchError(`Search did not run: ${message.message}`);
+        setSearchNotice('');
+        setSearchStage('ready');
         setSearching(false);
       }
     };
     socket.onerror = () => {
-      setSearchStage('Connection interrupted');
+      finished = true;
+      setSearchError('Could not reach the search engine, so no search started. Restart the studio with ./run_studio.sh and try again; if it repeats, the terminal running the studio shows why.');
+      setSearchNotice('');
+      setSearchStage('ready');
       setSearching(false);
     };
-    socket.onclose = () => setSearching(false);
+    socket.onclose = () => {
+      if (!finished) {
+        setSearchError('The connection to the search engine closed before the search finished. Results so far are kept; restart the studio if this repeats.');
+        setSearchNotice('');
+      }
+      setSearching(false);
+    };
   };
 
   const stopSearch = () => {
@@ -529,7 +570,8 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, scrol
             <div className="nf-loop-input-row"><input value={path} onChange={(event) => setPath(event.target.value)} placeholder="/path/to/image-folder" /><button className="nf-loop-button" onClick={mountPath} disabled={busyDataset || baselineBusy}>{busyDataset ? 'Reading…' : 'Mount path'}</button></div>
             <div className="nf-loop-upload" onClick={() => { if (!baselineBusy) uploadRef.current?.click(); }} aria-disabled={baselineBusy}><input ref={uploadRef} type="file" accept=".zip" onChange={(event) => uploadDataset(event.target.files?.[0])} /><UploadCloud size={20} /><strong>Upload dataset ZIP</strong><span>ImageFolder or Roboflow single-label export</span></div>
             {baselineBusy && <p className="nf-loop-muted" style={{ marginTop: 10 }}>Dataset controls unlock when the running {searching ? 'search' : 'training'} finishes.</p>}
-            {datasetError && <div className="nf-loop-error">{datasetError}</div>}
+            {datasetNotice && !datasetError && <div className="nf-loop-success" role="status">✓ {datasetNotice}</div>}
+            {datasetError && <div className="nf-loop-error" role="alert">{datasetError}</div>}
           </div>
           <div className="nf-loop-panel nf-loop-spec-card">
             <div className="nf-loop-panel-heading"><div><p className="nf-kicker">active specimen</p><h2>{dataset ? 'Dataset mounted' : 'Awaiting data'}</h2></div><span className="nf-loop-live-dot" /></div>
@@ -567,13 +609,21 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, scrol
           </div>
 
           {/* Real-time Evolution Progress Ribbon */}
+          {searchError && <div className="nf-loop-error" role="alert" style={{ marginTop: 16 }}>{searchError}</div>}
+          {searchNotice && !searchError && <div className={searching ? 'nf-loop-notice' : 'nf-loop-success'} role="status" style={{ marginTop: 16 }}>{searching ? '● ' : '✓ '}{searchNotice}</div>}
+          {!searching && !evaluatedCount && dataset && !searchError && (
+            <p className="nf-loop-muted" style={{ marginTop: 16 }}>No search has been run on this dataset yet.</p>
+          )}
+
           {(searching || evaluatedCount > 0) && (
             <div className="nf-search-progress-wrap">
               <div className="nf-search-progress-meta">
                 <div className="nf-search-progress-label">
                   <span className={`nf-status-dot ${searching ? 'animate-pulse' : ''}`} style={{ background: searching ? '#00f0ff' : '#00f5a0' }} />
                   <strong>{searching ? `Forging generation ${currentGeneration} of ${search.generations}` : savedSearch.stopped_early ? 'Search stopped early' : 'Search complete'}</strong>
-                  <span>· {evaluatedCount} of {totalExpected} candidates evaluated</span>
+                  <span>· {evaluatedCount > totalExpected
+                    ? `${totalExpected} designs evaluated + ${evaluatedCount - totalExpected} promotion re-trains`
+                    : `${evaluatedCount} of ${totalExpected} designs evaluated`}</span>
                 </div>
                 <strong className="nf-search-progress-pct">{searchPercent}%</strong>
               </div>

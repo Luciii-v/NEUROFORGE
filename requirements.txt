@@ -5,4 +5,5 @@ numpy==2.5.3
 Pillow==12.3.0
 fastapi==0.162.0
 uvicorn==0.54.0
+websockets==16.1.1  # required for the live search WebSocket (/ws/search)
 python-multipart==0.0.32

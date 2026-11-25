@@ -1701,8 +1701,8 @@ input:focus-visible {
   display: grid;
   place-items: center;
   overflow: hidden;
-  background: var(--nf-ink);
-  color: var(--nf-paper-light);
+  background: #111315;
+  color: #f5f1e8;
   animation: nf-opening-exit 750ms cubic-bezier(.2,.8,.2,1) 4.85s both;
 }
 
@@ -1737,7 +1737,7 @@ input:focus-visible {
 }
 
 .nf-opening-rail-one { transform: rotate(-18deg) translateY(-12vh); animation: nf-opening-rail-one 2.2s ease-in-out both; }
-.nf-opening-rail-two { transform: rotate(18deg) translateY(12vh); opacity: 0.48; animation: nf-opening-rail-two 2.8s ease-in-out both; }
+.nf-opening-rail-two { transform: rotate(18deg) translateY(12vh); opacity: 0.22; animation: nf-opening-rail-two 2.8s ease-in-out both; }
 
 .nf-opening-skip {
   position: absolute;
@@ -1787,7 +1787,7 @@ input:focus-visible {
   justify-content: center;
   gap: clamp(0px, 0.45vw, 7px);
   margin-top: 1rem;
-  color: var(--nf-paper-light);
+  color: #f5f1e8;
   font-size: clamp(3.3rem, 10vw, 9.5rem);
   font-weight: 600;
   letter-spacing: -0.09em;
@@ -1801,12 +1801,10 @@ input:focus-visible {
   animation: nf-opening-letter 650ms cubic-bezier(.2,.8,.2,1) calc(var(--letter-index) * 55ms + 120ms) forwards;
 }
 
-.nf-opening-wordmark span:nth-child(3n) { color: var(--nf-acid); }
-.nf-opening-wordmark span:nth-child(4n) { color: var(--nf-coral); }
 
 .nf-opening-title {
   margin-top: 1.25rem;
-  color: var(--nf-paper-light);
+  color: #f5f1e8;
   font-size: clamp(1rem, 2vw, 1.45rem);
   letter-spacing: -0.04em;
   animation: nf-opening-rise 700ms cubic-bezier(.2,.8,.2,1) 550ms both;
@@ -1884,7 +1882,7 @@ input:focus-visible {
 }
 
 .nf-opening-stage strong {
-  color: var(--nf-paper-light);
+  color: #f5f1e8;
   font: 600 0.9rem 'IBM Plex Mono', monospace;
   letter-spacing: 0.05em;
 }
@@ -1915,7 +1913,7 @@ input:focus-visible {
   place-items: center;
   border: 1px solid rgba(247, 244, 237, 0.45);
   background: rgba(247, 244, 237, 0.08);
-  color: var(--nf-paper-light);
+  color: #f5f1e8;
   font: 0.62rem 'IBM Plex Mono', monospace;
   text-transform: lowercase;
   transform: rotate(45deg);
@@ -1982,12 +1980,12 @@ input:focus-visible {
 
 @keyframes nf-opening-rail-one {
   from { opacity: 0; transform: rotate(-18deg) translate(-20vw, -12vh); }
-  to { opacity: 1; transform: rotate(-18deg) translateY(-12vh); }
+  to { opacity: 0.35; transform: rotate(-18deg) translateY(-12vh); }
 }
 
 @keyframes nf-opening-rail-two {
   from { opacity: 0; transform: rotate(18deg) translate(20vw, 12vh); }
-  to { opacity: 0.48; transform: rotate(18deg) translateY(12vh); }
+  to { opacity: 0.22; transform: rotate(18deg) translateY(12vh); }
 }
 
 @keyframes nf-opening-travel {
@@ -2205,3 +2203,16 @@ input:focus-visible {
 /* Best value per metric column (highest, or lowest for MSE/RMSE). */
 .nf-comparison-table td.is-best { color: var(--nf-cobalt); font-weight: 700; box-shadow: inset 0 -2px 0 var(--nf-cobalt); }
 .nf-loop-upload[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+
+/* Intro: rails sit behind the copy; the wordmark is one calm colour. */
+.nf-opening-rail { z-index: 0; }
+.nf-opening-content { position: relative; z-index: 1; }
+.nf-opening-wordmark span { color: #f5f1e8; }
+
+/* Loop page: confirmations sit right next to the action that caused them. */
+.nf-loop-success, .nf-loop-notice {
+  margin-top: 12px; padding: 0.75rem 0.9rem; font: 0.72rem/1.5 'IBM Plex Mono', monospace;
+  border: 1px solid; color: var(--nf-ink);
+}
+.nf-loop-success { border-color: rgba(31, 138, 76, 0.45); background: rgba(31, 138, 76, 0.08); }
+.nf-loop-notice { border-color: rgba(36, 72, 218, 0.45); background: rgba(36, 72, 218, 0.07); }
