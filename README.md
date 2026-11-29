@@ -101,26 +101,35 @@ What this shows:
 
 ## Results: ESC-50 (audio)
 
-50 environmental sound classes, 2,000 five-second clips, official folds 1–3 / 4 / 5 (1,200 / 400 / 400). Chance is 2%; one test clip moves accuracy by 0.25 points. Log-mel spectrograms (64 bands), scratch-only search (pretrained backbones are image-only), seed 42. Reproduce with:
+50 environmental sound classes, 2,000 five-second clips, official folds 1–3 / 4 / 5 (1,200 / 400 / 400). Chance is 2%; one test clip moves accuracy by 0.25 points. Log-mel spectrograms (64 bands). The folds are fixed, so the two seeds share one test set and differ in initialisation, data order and the search itself. Reproduce with:
 
 ```bash
-python scripts/run_benchmark.py datasets/esc50 --generations 6 --population 10 --proxy-epochs 5 \
-  --promote-top-k 2 --epochs 60 --baseline-epochs 60 --seed 42 --baselines manual_cnn
+python scripts/run_benchmark.py datasets/esc50 --generations 8 --population 8 --proxy-epochs 5 \
+  --promote-top-k 2 --epochs 60 --baseline-epochs 60 --seed 42 --no-promote --target-accuracy 90 \
+  --baselines manual_cnn efficientnet_b0 resnet18 mobilenet_v3 shufflenet_v2
 ```
 
-| Model | Weights | Valid acc | Valid F1 | Test acc | Test macro F1 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| **NEUROFORGE** (2-layer residual CNN, 128→64 filters, kernels 3/5) | 491,506 | 68.0 | 67.2 | **55.5** | **53.3** |
-| Manual 2-layer CNN | 44,658 | 59.8 | 58.0 | 49.8 | 47.5 |
+Hybrid search (pretrained ImageNet backbones read the spectrogram as an image, scratch CNNs read it directly), two seeds:
 
-The full run (search, final training and baseline) took 58 minutes on an Apple M5.
+| Model | Start | Weights | Test acc, seed 42 | Test acc, seed 7 | **Mean test acc** | Mean test macro F1 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| **NEUROFORGE** (ResNet-18, fully fine-tuned, lr 3e-3) | ImageNet | 11,202,162 | **67.2** | **65.8** | **66.5** | **64.7** |
+| MobileNet-V3 Small (frozen backbone, new head) | ImageNet | 1,569,106 | 58.5 | 57.8 | 58.2 | 56.9 |
+| EfficientNet-B0 (frozen backbone, new head) | ImageNet | 4,071,598 | 56.5 | 57.0 | 56.8 | 54.9 |
+| ResNet-18 (frozen backbone, new head) | ImageNet | 11,202,162 | 56.2 | 55.8 | 56.0 | 54.6 |
+| Manual 2-layer CNN | scratch | 44,658 | 49.8 | 52.2 | 51.0 | 48.4 |
+| ShuffleNet-V2 0.5× (frozen backbone, new head) | ImageNet | 393,042 | 44.0 | 42.8 | 43.4 | 39.7 |
+
+Both searches ran all 8 generations: the best validation accuracy was 76.8% (seed 42) and 75.5% (seed 7), short of the 90% target. Each seed took 38–43 minutes on an Apple M5 for search, final training and five baselines.
 
 What this shows:
 
-- **On audio the search is ahead, but not yet clearly.** Both models train from scratch on the same features, and NEUROFORGE leads the hand-made CNN by 5.7 points on test (about 23 clips) and 5.8 on macro F1. With 400 test clips the 95% noise margin on that gap is about ±6.9 points, so on one seed this is a tie in the studio's ranking, and the manual CNN does it with 11× fewer weights. A second seed is the next step.
-- **Validation overstates test here.** Both models lose 10–12.5 points from fold 4 to fold 5. Folds differ in recording sources, so the cross-fold gap is real, and one seed on one test fold is a single data point.
-- **It is not state of the art.** Published scratch CNNs reach about 64% (Piczak, 2015, 5-fold average), and pretrained audio models exceed 90%. NEUROFORGE has no pretrained audio backbones yet, and its features use a 4-second centre crop of each 5-second clip.
-- Running this benchmark exposed a crash: on Apple GPUs, designs with four or five pooling layers shrank the 64 mel rows below the classifier's 8 frequency bins. Fixed in `42b9e54`, with a regression test.
+- **NEUROFORGE beats every baseline here, on both seeds.** It leads the best baseline (MobileNet-V3) by 8.7 and 8.0 points. With 400 test clips the 95% noise margin on such a gap is about ±6.7 points, so each seed's lead is outside the noise on its own.
+- **The gain is the training recipe, not a bigger network.** Both searches picked ResNet-18 and chose to fine-tune all of it (192 px and 224 px, lr 3e-3). The ResNet-18 baseline is the same network with the same weights but a frozen backbone; the search's recipe is worth about 10 points over it.
+- **Pretrained audio backbones were the big step.** The earlier scratch-only search (seed 42, same budget style) reached 55.5% test with a 491k-weight residual CNN, within noise of the manual CNN. Letting ImageNet backbones read spectrograms added about 11 points.
+- **Validation still overstates test.** Every model loses roughly 5–10 points from fold 4 to fold 5; folds differ in recording sources.
+- **It is not state of the art.** Pretrained audio models (trained on AudioSet) exceed 90% on ESC-50. These are ImageNet backbones on a 4-second centre crop of each clip, compared on one test fold.
+- Running the first ESC-50 benchmark exposed a crash: on Apple GPUs, designs with four or five pooling layers shrank the 64 mel rows below the classifier's 8 frequency bins. Fixed in `42b9e54`, with a regression test.
 
 ## What the search explores
 
@@ -185,7 +194,7 @@ The Ship page shows one card per dataset NEUROFORGE has trained on (`GET /api/ne
 ## Roadmap
 
 1. ~~Larger image benchmark (Oxford-IIIT Pet)~~ and ESC-50 done above; ~~pretrained audio backbones~~ done (spectrogram adapter, in the search and as baselines). Next: longer final training for the Pets winner.
-2. Repeated seeds with mean ± spread (ESC-50: seeds 42 and 7 with the hybrid search), and a matched random-search baseline to test whether parent-guided mutation helps.
+2. ~~Repeated seeds~~ done for ESC-50 (seeds 42 and 7, above); still to do for the other datasets, plus a matched random-search baseline to test whether parent-guided mutation helps.
 3. Grouped splits / near-duplicate audit for datasets with multiple crops of one source image.
 4. ~~Search over pretrained backbones and their fine-tuning recipe~~ done (hybrid search space, see above). Next: ensembles of the top designs, kept only if they beat the best single model on validation.
 5. ONNX / Core ML export with measured on-device latency.
