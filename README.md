@@ -80,21 +80,21 @@ Test accuracy (test macro F1 is within 0.4 points of it for every row):
 
 | Model | Starts from | Weights | Seed 42 | Seed 7 |
 | --- | --- | ---: | ---: | ---: |
-| **NEUROFORGE pick, hybrid search** | ImageNet | 4,054,945 | **94.4** | **95.0** |
+| **NEUROFORGE, hybrid search** | ImageNet | 4,054,945 | **94.4** | **95.0** |
 | EfficientNet-B0 (frozen backbone, head retrained) | ImageNet | 4,054,945 | **94.5** | 94.8 |
 | ResNet-18 (frozen backbone) | ImageNet | 11,195,493 | 91.6 | 92.2 |
 | MobileNet-V3 Small (frozen backbone) | ImageNet | 1,555,781 | 89.2 | — |
 | ShuffleNet-V2 0.5× (frozen backbone) | ImageNet | 379,717 | 79.1 | — |
-| NEUROFORGE pick, scratch-only search (4-layer GELU CNN, 64 px) | random | 220,453 | 49.9 | — |
+| NEUROFORGE, scratch-only search (4-layer GELU CNN, 64 px) | random | 220,453 | 49.9 | — |
 | Manual 2-layer CNN | random | 21,989 | 10.1 | 10.1 |
 
 Both searches picked EfficientNet-B0 from ImageNet: fine-tuned end to end at lr 3e-3 with seed 42, last stage + head at lr 1e-3 with seed 7, both at 224 px with label smoothing 0.1. Each search took about 45–65 minutes on an Apple M5.
 
 What this shows:
 
-- **The search matches the best standard baseline; it doesn't beat it.** Across two seeds the pick averages 94.7% and the frozen EfficientNet-B0 baseline 94.65%. The gaps (−0.1 and +0.2 points) are one or two test images, so this is a tie.
+- **The search matches the best standard baseline; it doesn't beat it.** Across two seeds NEUROFORGE averages 94.7% and the frozen EfficientNet-B0 baseline 94.65%. The gaps (−0.1 and +0.2 points) are one or two test images, so this is a tie.
 - **It finds that model on its own.** From a mixed population of scratch CNNs and three pretrained backbones it converged on the strongest one both times, and beat ResNet-18 (2.8× larger) by 2.8 points on average.
-- **Validation was a reliable guide.** Validation and test agreed within 1.2 points for the pick on both seeds.
+- **Validation was a reliable guide.** Validation and test agreed within 1.2 points for NEUROFORGE's model on both seeds.
 - **Pretraining is what matters on this data.** The scratch-only pick (220k weights) reached 49.9%; ShuffleNet-V2 with only 380k weights but ImageNet features reached 79.1%. At a 2-epoch proxy, scratch candidates scored about 6% against 87–94% for pretrained ones.
 
 **Correction (30 Nov 2026).** An earlier version of this section claimed the pick beat the equal-size EfficientNet-B0 baseline by 5.8 points (94.4% vs 88.6%). Those baselines were trained before commit `f0ca56f`, which stopped frozen backbones from updating their BatchNorm statistics during training. That bug handicapped every frozen baseline. Retrained with the fix on the same seed, split and settings, EfficientNet-B0 scores 94.5%, and the other baselines rose by 0.8–4.2 points. The old bundles are kept under `runs/20261117T18*`.
@@ -110,14 +110,14 @@ python scripts/run_benchmark.py datasets/esc50 --generations 6 --population 10 -
 
 | Model | Weights | Valid acc | Valid F1 | Test acc | Test macro F1 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **NEUROFORGE pick** (2-layer residual CNN, 128→64 filters, kernels 3/5) | 491,506 | 68.0 | 67.2 | **55.5** | **53.3** |
+| **NEUROFORGE** (2-layer residual CNN, 128→64 filters, kernels 3/5) | 491,506 | 68.0 | 67.2 | **55.5** | **53.3** |
 | Manual 2-layer CNN | 44,658 | 59.8 | 58.0 | 49.8 | 47.5 |
 
 The full run (search, final training and baseline) took 58 minutes on an Apple M5.
 
 What this shows:
 
-- **On audio the search adds something.** Both models train from scratch on the same features, and the pick beats the hand-made CNN by 5.7 points on test (about 23 clips) and 5.8 on macro F1.
+- **On audio the search is ahead, but not yet clearly.** Both models train from scratch on the same features, and NEUROFORGE leads the hand-made CNN by 5.7 points on test (about 23 clips) and 5.8 on macro F1. With 400 test clips the 95% noise margin on that gap is about ±6.9 points, so on one seed this is a tie in the studio's ranking, and the manual CNN does it with 11× fewer weights. A second seed is the next step.
 - **Validation overstates test here.** Both models lose 10–12.5 points from fold 4 to fold 5. Folds differ in recording sources, so the cross-fold gap is real, and one seed on one test fold is a single data point.
 - **It is not state of the art.** Published scratch CNNs reach about 64% (Piczak, 2015, 5-fold average), and pretrained audio models exceed 90%. NEUROFORGE has no pretrained audio backbones yet, and its features use a 4-second centre crop of each 5-second clip.
 - Running this benchmark exposed a crash: on Apple GPUs, designs with four or five pooling layers shrank the 64 mel rows below the classifier's 8 frequency bins. Fixed in `42b9e54`, with a regression test.
