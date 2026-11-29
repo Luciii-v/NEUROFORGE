@@ -184,13 +184,13 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, onNav
     const best = {};
     comparisonMetricKeys.forEach((key) => {
       const lowerIsBetter = key === 'mse' || key === 'rmse';
-      let winner = null;
-      (comparison?.models || []).forEach((m) => {
-        const v = m.metrics?.[key];
-        if (v === null || v === undefined) return;
-        if (!winner || (lowerIsBetter ? v < winner.v : v > winner.v)) winner = { id: m.id, v };
-      });
-      best[key] = winner?.id;
+      // Compare at the precision the table shows, so equal-looking values share the mark.
+      const shown = (comparison?.models || [])
+        .filter((m) => Number.isFinite(m.metrics?.[key]))
+        .map((m) => ({ id: m.id, v: Number(Number(m.metrics[key]).toFixed(lowerIsBetter ? 4 : 1)) })); // same rounding as formatMetric
+      if (!shown.length) { best[key] = new Set(); return; }
+      const target = lowerIsBetter ? Math.min(...shown.map((x) => x.v)) : Math.max(...shown.map((x) => x.v));
+      best[key] = new Set(shown.filter((x) => x.v === target).map((x) => x.id));
     });
     return best;
   }, [comparison]);
@@ -970,7 +970,7 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, onNav
           <>
             <section className="nf-loop-panel nf-loop-comparison-panel nf-scroll-reveal" aria-labelledby="comparison-heading" data-scroll-reveal="loop-compare">
               <div className="nf-loop-panel-heading"><div><p className="nf-kicker">04 / compare</p><h2 id="comparison-heading">Put the models side by side.</h2></div><BarChart3 size={20} /></div>
-              <p className="nf-loop-muted">Every model below is trained with the same split, seed and protocol, and scored once on the sealed test split. The two CNNs learn from scratch; the other four start from ImageNet-pretrained weights. Accuracy, precision, recall and F1 are percentages; MSE and RMSE compare probability vectors with one-hot targets, so lower is better.</p>
+              <p className="nf-loop-muted">Every model below is trained with the same split, seed and protocol, and scored once on the sealed test split. The two CNNs learn from scratch; the other four start from ImageNet-pretrained weights. Accuracy, precision, recall and F1 are percentages; MSE and RMSE compare probability vectors with one-hot targets, so lower is better. Values in a blue box are the best in their column; ties share the box.</p>
               {comparisonError && <div className="nf-loop-error">{comparisonError}</div>}
               <div className="nf-comparison-table-wrap">
                 <table className="nf-comparison-table">
@@ -979,7 +979,9 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, onNav
                     {comparisonLoading && <tr><td colSpan="8">Reading saved comparison evidence…</td></tr>}
                     {!comparisonLoading && comparisonModels.map((model) => <tr key={model.id}>
                       <th><strong>{model.label}</strong><small>{model.kind}<br />{model.budget}</small></th>
-                      {comparisonMetricKeys.map((key) => <td key={key} className={bestByMetric[key] === model.id ? 'is-best' : undefined}>{formatMetric(model.metrics?.[key], key)}</td>)}
+                      {comparisonMetricKeys.map((key) => <td key={key}>{bestByMetric[key]?.has(model.id)
+                        ? <span className="nf-best-value" title={`Best ${key.toUpperCase()} in this table${bestByMetric[key].size > 1 ? ' (tied)' : ''}`}>{formatMetric(model.metrics?.[key], key)}</span>
+                        : formatMetric(model.metrics?.[key], key)}</td>)}
                       <td><span className={`nf-comparison-status nf-comparison-status-${model.status}`}>{model.status === 'not_run' ? 'not run' : model.status}</span></td>
                     </tr>)}
                     {!comparisonLoading && !comparisonModels.length && <tr><td colSpan="8">Mount a dataset to create a comparison context.</td></tr>}
