@@ -658,9 +658,20 @@ class DepthwiseSeparableBlock(nn.Module):
         return self.act(self.bn(self.pointwise(self.depthwise(x))))
 
 
+# Audio models keep this many rows of the mel (frequency) axis through the final
+# pool. Averaging it away entirely makes the network blind to pitch: a 220 Hz hum
+# and a 3.5 kHz whistle produce the same features at different heights.
+AUDIO_FREQUENCY_BINS = 8
+
+
 class DynamicCNN(nn.Module):
-    def __init__(self, config, num_classes=10, in_channels=3):
+    def __init__(self, config, num_classes=10, in_channels=3, frequency_bins=1):
+        """``frequency_bins`` > 1 pools over time only and keeps that many frequency rows.
+
+        Images use 1 (global average pool), which keeps their state-dict layout unchanged.
+        """
         super(DynamicCNN, self).__init__()
+        self.frequency_bins = frequency_bins
         validate_config(config)
         layers = []
         current_channels = in_channels
@@ -680,8 +691,8 @@ class DynamicCNN(nn.Module):
                     layers.append(nn.Dropout2d(config["dropout"]))
                 current_channels = filters
             self.features = nn.Sequential(*layers)
-            self.adaptive_pool = nn.AdaptiveAvgPool2d((1, 1))
-            self.classifier = nn.Linear(current_channels, num_classes)
+            self.adaptive_pool = nn.AdaptiveAvgPool2d((frequency_bins, 1))
+            self.classifier = nn.Linear(current_channels * frequency_bins, num_classes)
             return
 
         # Plain blocks keep the original module layout so older checkpoints load unchanged.
@@ -711,12 +722,18 @@ class DynamicCNN(nn.Module):
 
         self.features = nn.Sequential(*layers)
         
-        # Adaptive pooling ensures output is exactly 1x1 per filter, eliminating shape math for the linear layer
-        self.adaptive_pool = nn.AdaptiveAvgPool2d((1, 1))
-        self.classifier = nn.Linear(current_channels, num_classes)
+        # Adaptive pooling fixes the output size, eliminating shape math for the linear layer:
+        # 1x1 per filter for images, frequency_bins x 1 per filter for audio.
+        self.adaptive_pool = nn.AdaptiveAvgPool2d((frequency_bins, 1))
+        self.classifier = nn.Linear(current_channels * frequency_bins, num_classes)
 
     def forward(self, x):
         x = self.features(x)
+        if x.shape[-2] < self.frequency_bins:
+            # Deep audio nets can pool 64 mel rows below frequency_bins. Adaptive pooling
+            # that grows one axis while shrinking the other fails on MPS, so repeat the
+            # rows first (what CPU adaptive pooling does anyway), then pool over time.
+            x = torch.nn.functional.interpolate(x, size=(self.frequency_bins, x.shape[-1]), mode="nearest")
         x = self.adaptive_pool(x)
         x = torch.flatten(x, 1)
         x = self.classifier(x)
@@ -870,7 +887,19 @@ def _loader_options(config, use_transfer_learning=False):
     return {"transfer": False, "image_size": input_size_for(config), "augment": "standard"}
 
 
-def _build_model(config, num_classes, dataset_dir=None, use_transfer_learning=False, transfer_model="resnet18", pretrained=False):
+def _checkpoint_frequency_bins(config, state_dict):
+    """Frequency rows an audio checkpoint was trained with, read from its classifier shape.
+
+    Audio checkpoints saved before frequency-aware pooling have one row.
+    """
+    if not state_dict or "classifier.weight" not in state_dict:
+        return AUDIO_FREQUENCY_BINS
+    last_filters = config["filters"][config.get("num_layers", len(config["filters"])) - 1]
+    return max(1, state_dict["classifier.weight"].shape[1] // last_filters)
+
+
+def _build_model(config, num_classes, dataset_dir=None, use_transfer_learning=False, transfer_model="resnet18", pretrained=False, state_dict=None):
+    """``state_dict``: pass a checkpoint being loaded so audio models rebuild with its pooling layout."""
     modality = _dataset_modality(dataset_dir)
     if is_pretrained_config(config) and not use_transfer_learning:
         if modality != "image":
@@ -880,7 +909,10 @@ def _build_model(config, num_classes, dataset_dir=None, use_transfer_learning=Fa
         if modality != "image":
             raise ValueError(f"The transfer learning baselines are available for image datasets only")
         return _build_transfer_model(transfer_model, num_classes, pretrained=pretrained)
-    return DynamicCNN(config, num_classes=num_classes, in_channels=1 if modality == "audio" else 3)
+    if modality == "audio":
+        frequency_bins = _checkpoint_frequency_bins(config, state_dict) if state_dict is not None else AUDIO_FREQUENCY_BINS
+        return DynamicCNN(config, num_classes=num_classes, in_channels=1, frequency_bins=frequency_bins)
+    return DynamicCNN(config, num_classes=num_classes, in_channels=3)
 
 # 4. Proxy Trainer & Judge
 def classification_metrics(labels, predictions, num_classes, probabilities=None):
@@ -1219,10 +1251,11 @@ def evaluate_checkpoint(
             transfer_model=transfer_model,
             pretrained=False,
         )
+        state_dict = torch.load(weights_path, map_location=device, weights_only=True)
     else:
-        model = _build_model(config, num_classes, dataset_dir=dataset_dir)
+        state_dict = torch.load(weights_path, map_location=device, weights_only=True)
+        model = _build_model(config, num_classes, dataset_dir=dataset_dir, state_dict=state_dict)
 
-    state_dict = torch.load(weights_path, map_location=device, weights_only=True)
     model.load_state_dict(state_dict)
     model = model.to(device)
     model.eval()
@@ -1323,13 +1356,14 @@ def predict_audio_distribution(audio_bytes, config, num_classes, weights_path="b
     """Return all class probabilities and feature shape for an audio upload."""
     if _dataset_modality(dataset_dir) != "audio":
         raise ValueError("The selected dataset is not an audio dataset")
-    model = _build_model(config, num_classes, dataset_dir=dataset_dir).to(device)
+    # Decode first: an unreadable upload is rejected before any model work.
+    feature_tensor = audio_pipeline.audio_sample_from_bytes(audio_bytes)
     state_dict = torch.load(weights_path, map_location=device, weights_only=True)
     if "classifier.weight" not in state_dict:
         raise ValueError("The saved checkpoint is not a DynamicCNN audio checkpoint")
+    model = _build_model(config, num_classes, dataset_dir=dataset_dir, state_dict=state_dict).to(device)
     model.load_state_dict(state_dict)
     model.eval()
-    feature_tensor = audio_pipeline.audio_sample_from_bytes(audio_bytes)
     with torch.no_grad():
         probabilities = torch.nn.functional.softmax(model(feature_tensor.unsqueeze(0).to(device))[0], dim=0)
     return probabilities.cpu(), list(feature_tensor.shape)

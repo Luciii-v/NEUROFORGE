@@ -415,3 +415,153 @@ def test_evaluate_config_trains_a_hand_built_design(client, tiny_dataset):
     assert body["split"] == "valid" and 0 <= body["metrics"]["accuracy"] <= 100
     bad = client.post("/api/evaluate-config", json={"config": {**config, "kernel_sizes": [7, 3]}})
     assert bad.status_code == 400
+
+
+# --- Audio ---------------------------------------------------------------------
+
+# Classes differ in texture (steady tone / broadband noise / impulse train).
+# Pure pitch differences are deliberately avoided: the CNN's global average pool
+# discards frequency position, so it cannot separate tones by pitch alone.
+SOUND_CLASSES = ("clicks", "hiss", "hum")
+
+
+def _wav_bytes(samples, rate=16000, width=2, channels=1):
+    """Encode floats in [-1, 1] as PCM WAV at any of the four standard widths."""
+    import io
+    import wave
+
+    scale = {1: 127, 2: 32767, 3: 8388607, 4: 2147483647}[width]
+    frames = bytearray()
+    for value in samples:
+        level = int(max(-1.0, min(1.0, value)) * scale)
+        encoded = bytes([level + 128]) if width == 1 else level.to_bytes(width, "little", signed=True)
+        frames += encoded * channels
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(channels)
+        handle.setsampwidth(width)
+        handle.setframerate(rate)
+        handle.writeframes(bytes(frames))
+    return buffer.getvalue()
+
+
+def _sound(kind, seconds=1.0, rate=16000, rng=None, amplitude=0.5):
+    import math
+
+    rng = rng or random.Random(0)
+    count = int(seconds * rate)
+    if kind == "hum":
+        frequency, phase = 220.0 * rng.uniform(0.9, 1.1), rng.uniform(0, 2 * math.pi)
+        return [amplitude * math.sin(2 * math.pi * frequency * i / rate + phase) for i in range(count)]
+    if kind == "hiss":
+        return [amplitude * rng.uniform(-1, 1) for _ in range(count)]
+    period, offset = int(rate / rng.uniform(6, 10)), rng.randrange(200)
+    return [(amplitude if (i - offset) % period < 40 else 0.0) for i in range(count)]
+
+
+@pytest.mark.parametrize("width", [1, 2, 3, 4])
+def test_wav_decoder_handles_every_pcm_width(width):
+    import io
+
+    import audio_pipeline
+
+    signal = [0.0, 0.5, -0.5, 0.999, -0.999, 0.25, -0.25]
+    waveform, rate = audio_pipeline._decode_wav(io.BytesIO(_wav_bytes(signal, width=width, channels=2)))
+    assert rate == 16000 and waveform.shape == (len(signal),)
+    assert torch.allclose(waveform, torch.tensor(signal), atol=1.0 / 64 if width == 1 else 1e-4)
+
+
+@pytest.mark.parametrize("payload", [b"", b"RIFFgarbage", b"not audio at all", None])
+def test_wav_decoder_rejects_unusable_files(payload):
+    import audio_pipeline
+
+    payload = _wav_bytes([]) if payload is None else payload
+    with pytest.raises(audio_pipeline.AudioDecodeError):
+        audio_pipeline.audio_sample_from_bytes(payload)
+
+
+@pytest.fixture(scope="session")
+def sound_dataset(tmp_path_factory):
+    """Three sound classes recorded at mixed rates and bit depths, like real uploads."""
+    root = tmp_path_factory.mktemp("audio") / "sounds"
+    rng = random.Random(7)
+    for name in SOUND_CLASSES:
+        folder = root / name
+        folder.mkdir(parents=True)
+        # 60 clips per class: full_train uses batch 64, so fewer clips means too few optimiser steps.
+        for i in range(60):
+            rate = rng.choice([16000, 22050])
+            samples = _sound(name, seconds=rng.uniform(2.5, 4.0), rate=rate, rng=rng, amplitude=rng.uniform(0.2, 0.8))
+            (folder / f"{i:02d}.wav").write_bytes(_wav_bytes(samples, rate=rate, width=rng.choice([1, 2, 3, 4])))
+    return root
+
+
+def test_audio_model_trains_and_serves_uploads(client, sandbox, sound_dataset):
+    config = {"num_layers": 2, "filters": [16, 32], "kernel_sizes": [3, 3], "batch_norm": True, "activation": "ReLU", "pooling": True, "dropout": 0.0}
+    architect.train_final_model(
+        config=config, dataset_dir=str(sound_dataset), epochs=25,
+        output_weights_path=str(sandbox / "best_model_weights.pth"),
+        output_metadata_path=str(sandbox / "best_model_metadata.json"),
+        output_config_path=str(sandbox / "best_model_config.json"),
+    )
+    meta = json.loads((sandbox / "best_model_metadata.json").read_text())
+    assert meta["dataset"]["modality"] == "audio" and meta["training_complete"]
+    # Chance is 33%. Across seeds this lands at 89-100% on 18 test clips; below 85% the pipeline is broken.
+    assert meta["held_out_test_metrics"]["accuracy"] >= 85.0
+
+    rng = random.Random(99)
+    for name, (width, channels, rate) in zip(SOUND_CLASSES, [(3, 1, 48000), (2, 2, 44100), (4, 1, 16000)]):
+        upload = _wav_bytes(_sound(name, seconds=3.0, rate=rate, rng=rng), rate=rate, width=width, channels=channels)
+        response = client.post("/api/audio/predict", files={"file": ("clip.wav", upload, "audio/wav")})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["modality"] == "audio" and body["prediction"] == name and body["feature_shape"] == [1, 64, 251]
+
+    for bad in (b"RIFFgarbage", _wav_bytes([]), b""):
+        response = client.post("/api/audio/predict", files={"file": ("bad.wav", bad, "audio/wav")})
+        assert response.status_code == 400 and "Could not read the audio" in response.json()["detail"]
+
+
+def test_image_models_keep_global_pool_layout():
+    model = neuroforge_core.DynamicCNN(architect.DEFAULT_CONFIG, num_classes=4)
+    assert model.classifier.weight.shape == (4, 128)
+
+
+def test_audio_model_can_hear_pitch(tmp_path):
+    """Pure tones differ only in frequency position; a globally pooled CNN cannot separate them."""
+    import math
+
+    rng = random.Random(3)
+    for name, frequency in {"low": 220.0, "mid": 1000.0, "high": 3500.0}.items():
+        (tmp_path / name).mkdir()
+        for i in range(60):
+            rate = 16000
+            phase, pitch = rng.uniform(0, 2 * math.pi), frequency * rng.uniform(0.97, 1.03)
+            tone = [0.5 * math.sin(2 * math.pi * pitch * t / rate + phase) for t in range(int(rate * rng.uniform(2.5, 4.0)))]
+            (tmp_path / name / f"{i:02d}.wav").write_bytes(_wav_bytes(tone, rate=rate))
+    config = {"num_layers": 2, "filters": [16, 32], "kernel_sizes": [3, 3], "batch_norm": True, "activation": "ReLU", "pooling": True, "dropout": 0.0}
+    neuroforge_core.full_train(config, epochs=6, dataset_dir=str(tmp_path), weights_path=str(tmp_path / "w.pth"), metadata_path=str(tmp_path / "m.json"))
+    assert json.loads((tmp_path / "m.json").read_text())["held_out_test_metrics"]["accuracy"] >= 85.0
+
+
+def test_audio_checkpoints_from_before_frequency_pooling_still_load(tmp_path, sound_dataset):
+    config = {"num_layers": 2, "filters": [16, 32], "kernel_sizes": [3, 3], "batch_norm": True, "activation": "ReLU", "pooling": True, "dropout": 0.0}
+    legacy = neuroforge_core.DynamicCNN(config, num_classes=3, in_channels=1, frequency_bins=1)
+    torch.save(legacy.state_dict(), tmp_path / "legacy.pth")
+    clip = _wav_bytes(_sound("hum", seconds=2.0))
+    probabilities, shape = neuroforge_core.predict_audio_distribution(clip, config, 3, weights_path=str(tmp_path / "legacy.pth"), dataset_dir=str(sound_dataset))
+    assert probabilities.shape == (3,) and shape == [1, 64, 251]
+    current = neuroforge_core._build_model(config, 3, dataset_dir=str(sound_dataset))
+    assert current.frequency_bins == neuroforge_core.AUDIO_FREQUENCY_BINS
+
+
+def test_deep_audio_model_pools_below_frequency_bins():
+    """5 pooling layers shrink 64 mel rows to 2, fewer than AUDIO_FREQUENCY_BINS; this crashed on MPS."""
+    import torch
+    config = {"num_layers": 5, "filters": [16, 16, 32, 32, 64], "kernel_sizes": [3, 3, 3, 3, 3],
+              "batch_norm": True, "activation": "ReLU", "pooling": True, "dropout": 0.0}
+    for block in ("plain", "residual", "depthwise"):
+        model = neuroforge_core.DynamicCNN({**config, "block_type": block}, num_classes=50, in_channels=1,
+                                           frequency_bins=neuroforge_core.AUDIO_FREQUENCY_BINS).eval()
+        with torch.no_grad():
+            assert model(torch.zeros(2, 1, 64, 251)).shape == (2, 50)
