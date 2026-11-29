@@ -140,6 +140,26 @@ export default function HolographicSpecimenCard({ card, tierRule = '', onUseData
             )}
           </div>
 
+          {card?.recommendation && (
+            <div className="relative z-10 mb-4 p-3 rounded-2xl border border-amber-400/40 bg-amber-500/[0.08]">
+              <div className="font-mono text-[9px] tracking-wider uppercase text-amber-300">Best model for this dataset right now</div>
+              <div className="font-sans text-sm font-bold text-white mt-1">
+                {card.recommendation.label} · {card.recommendation.accuracy.toFixed(1)}% test accuracy
+              </div>
+              <p className="font-mono text-[10px] leading-snug text-zinc-300 mt-1">
+                {card.recommendation.pretrained ? 'Pretrained on ImageNet, fine-tuned here' : 'Trained from scratch here'} · {formatParams(card.recommendation.parameters)} parameters.
+                {' '}Same split and protocol, so use it until a NEUROFORGE search beats it.
+              </p>
+              <a
+                href={`/api/download/model-bundle?bundle_id=${encodeURIComponent(card.recommendation.bundle_id)}`}
+                download
+                className="inline-block mt-2 px-2.5 py-1 rounded-lg font-mono text-[10px] font-semibold bg-amber-400/20 text-amber-100 border border-amber-400/50 hover:bg-amber-400/30"
+              >
+                Download {card.recommendation.label}
+              </a>
+            </div>
+          )}
+
           <div className="relative z-10 mb-5 p-3 rounded-2xl border border-cyan-400/20 bg-cyan-500/[0.06]">
             <div className="font-mono text-[9px] tracking-wider uppercase text-cyan-300/80">Trained on</div>
             <div className="font-sans text-base font-bold text-white capitalize mt-0.5">{dsLabel}</div>

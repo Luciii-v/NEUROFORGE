@@ -1224,6 +1224,7 @@ input:focus-visible {
 .nf-loop-input-row { display: flex; gap: 0.55rem; margin-top: 1.4rem; }
 .nf-loop-input-row input,
 .nf-loop-controls input,
+.nf-loop-target input[type='number'],
 .nf-training-label input {
   width: 100%;
   min-width: 0;
@@ -1236,6 +1237,7 @@ input:focus-visible {
 }
 .nf-loop-input-row input:focus,
 .nf-loop-controls input:focus,
+.nf-loop-target input[type='number']:focus,
 .nf-training-label input:focus { border-color: var(--nf-cobalt); }
 
 .nf-loop-button { min-height: 42px; padding: 0.75rem 1rem; border: 1px solid var(--nf-ink); background: var(--nf-ink); color: var(--nf-paper-light); }
@@ -2529,3 +2531,12 @@ input:focus-visible {
   .nf-ship-head { grid-template-columns: 1fr; }
   .nf-card-grid-2, .nf-card-grid-3 { grid-template-columns: minmax(0, 380px); }
 }
+
+/* Search until a target score. */
+.nf-loop-target { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr); gap: 0.8rem 1rem; align-items: end; margin-top: 1rem; padding-top: 1rem; border-top: 1px dashed var(--nf-line); }
+.nf-loop-target label { display: grid; gap: 0.4rem; color: var(--nf-muted); font: 0.62rem 'IBM Plex Mono', monospace; }
+.nf-loop-target label.nf-loop-target-toggle { display: flex; align-items: center; gap: 0.5rem; padding-bottom: 0.7rem; color: var(--nf-ink); font-size: 0.72rem; white-space: nowrap; }
+.nf-loop-target input:disabled { opacity: 0.45; }
+.nf-loop-target-toggle input { width: 16px; height: 16px; accent-color: var(--nf-cobalt); }
+.nf-loop-target-note { grid-column: 1 / -1; margin: 0; }
+@media (max-width: 720px) { .nf-loop-target { grid-template-columns: 1fr; } }

@@ -430,7 +430,9 @@ def list_neuroforge_models():
         ours_params = pick["metrics"].get("parameters")
         field = [{"label": "NEUROFORGE", "accuracy": ours_acc, "parameters": ours_params, "is_neuroforge": True}] + [
             {"label": BASELINE_LABELS.get(kind, kind), "accuracy": r["test"]["accuracy"],
-             "parameters": r["metrics"].get("parameters"), "is_neuroforge": False}
+             "parameters": r["metrics"].get("parameters"), "is_neuroforge": False,
+             "bundle_id": r["metrics"].get("bundle_id") or f"{r['bundle'].parent.name}/{r['bundle'].name}",
+             "f1": r["test"].get("f1"), "pretrained": kind != "manual_cnn"}
             for kind, r in best_by_kind.items()
         ]
         field.sort(key=lambda row: -row["accuracy"])
@@ -493,6 +495,11 @@ def list_neuroforge_models():
             "efficient": bool(ranked and not dominated_by),
             "dominated_by": dominated_by,
             "leader": None if not ranked or leader["is_neuroforge"] else {"label": leader["label"], "accuracy": leader["accuracy"]},
+            # When a baseline is meaningfully better, say so and hand it over: the user came for the best model.
+            "recommendation": (
+                {key: leader[key] for key in ("label", "accuracy", "f1", "parameters", "bundle_id", "pretrained")}
+                if ranked and rank > 1 and not leader["is_neuroforge"] else None
+            ),
             "gap_to_leader": round(gap, 2) if ranked else None,
             "field": field if ranked else [],
             "neuroforge_models_on_dataset": len(ours),
@@ -1077,12 +1084,19 @@ async def websocket_search(websocket: WebSocket):
         search_space = init_data.get("search_space", "hybrid")
         large_backbones = bool(init_data.get("large_backbones", False))
         promote_top_k = int(init_data.get("promote_top_k", 2))
+        target_accuracy = init_data.get("target_accuracy")
+        target_accuracy = float(target_accuracy) if target_accuracy not in (None, "") else None
+        time_budget = init_data.get("time_budget_minutes")
+        time_budget = float(time_budget) if time_budget not in (None, "") else None
         dataset_dir = _active_dataset_dir()
         if not dataset_dir:
             await websocket.send_json({"type": "error", "message": "Mount a dataset before starting a search."})
             return
-        if not (1 <= generations <= 20 and 2 <= population <= 24 and 1 <= proxy_epochs <= 5):
-            await websocket.send_json({"type": "error", "message": "Budget out of range: generations 1–20, population 2–24, proxy epochs 1–5."})
+        if not (1 <= generations <= 30 and 2 <= population <= 24 and 1 <= proxy_epochs <= 5):
+            await websocket.send_json({"type": "error", "message": "Budget out of range: generations 1–30, population 2–24, proxy epochs 1–5."})
+            return
+        if (target_accuracy is not None and not 1 <= target_accuracy <= 100) or (time_budget is not None and not 1 <= time_budget <= 24 * 60):
+            await websocket.send_json({"type": "error", "message": "Target accuracy must be 1–100% and the time budget 1–1440 minutes."})
             return
         if search_space not in architect.SEARCH_SPACES or not 0 <= promote_top_k <= 5:
             await websocket.send_json({"type": "error", "message": f"search_space must be one of {', '.join(architect.SEARCH_SPACES)}; promote_top_k 0–5."})
@@ -1091,7 +1105,7 @@ async def websocket_search(websocket: WebSocket):
         job_state.update({"kind": "search", "label": f"Search {generations}×{population}", "started_at": time.time(), "progress": [], "result": None, "error": None})
         await websocket.send_json({
             "type": "started",
-            "config": {"generations": generations, "population": population, "proxy_epochs": proxy_epochs, "search_space": search_space, "large_backbones": large_backbones, "promote_top_k": promote_top_k},
+            "config": {"generations": generations, "population": population, "proxy_epochs": proxy_epochs, "search_space": search_space, "large_backbones": large_backbones, "promote_top_k": promote_top_k, "target_accuracy": target_accuracy, "time_budget_minutes": time_budget},
             "evaluation_split": "valid",
         })
         listener = asyncio.create_task(listen_for_stop())
@@ -1115,12 +1129,18 @@ async def websocket_search(websocket: WebSocket):
             search_space=search_space,
             large_backbones=large_backbones,
             promote_top_k=promote_top_k,
+            target_accuracy=target_accuracy,
+            time_budget_minutes=time_budget,
         ))
         job_state["result"] = {"run_id": result["run_id"], "best_candidate_id": result["best_candidate_id"]}
         await websocket.send_json({
             "type": "search_completed",
             "run_id": result["run_id"],
             "stopped_early": result["metadata"].get("stopped_early"),
+            "stop_reason": result["metadata"].get("stop_reason"),
+            "target_accuracy": result["metadata"].get("target_accuracy"),
+            "target_reached": result["metadata"].get("target_reached"),
+            "generations_completed": result["metadata"].get("generations_completed"),
             "best_candidate_id": result["best_candidate_id"],
             "best_result": result["best_result"],
             "manual_baseline": result["manual_baseline"],

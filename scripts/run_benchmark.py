@@ -40,6 +40,9 @@ def main():
                         help="hybrid: scratch CNNs and pretrained backbones compete; scratch: original from-scratch search")
     parser.add_argument("--large-backbones", action="store_true", help="also search ResNet-50, ConvNeXt-Tiny, EfficientNet-V2-S (downloads weights once)")
     parser.add_argument("--promote-top-k", type=int, default=2, help="re-train this many finalists for longer before choosing (0 = off)")
+    parser.add_argument("--target-accuracy", type=float, default=None,
+                        help="stop the search once a design reaches this validation accuracy (%%); --generations becomes the cap")
+    parser.add_argument("--time-budget", type=float, default=None, help="stop the search after this many minutes (checked between generations)")
     args = parser.parse_args()
 
     dataset_dir = str(neuroforge_core.find_imagefolder_dataset_root(Path(args.dataset).expanduser().resolve()))
@@ -57,8 +60,13 @@ def main():
         search_space=args.search_space,
         large_backbones=args.large_backbones,
         promote_top_k=args.promote_top_k,
+        target_accuracy=args.target_accuracy,
+        time_budget_minutes=args.time_budget,
     )
+    meta_search = search["metadata"]
     print(f"\nSearch {search['run_id']}: winner {search['best_candidate_id']} {json.dumps(search['best_config'])}")
+    print(f"Stopped: {meta_search['stop_reason']} after {meta_search['generations_completed']} of {args.generations} generations"
+          + (f" (target {args.target_accuracy}% validation {'reached' if meta_search['target_reached'] else 'not reached'})" if args.target_accuracy else ""))
 
     scratch = Path(search["run_dir"])
     winner_paths = (

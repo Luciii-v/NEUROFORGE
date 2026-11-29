@@ -3,6 +3,7 @@ import json
 import math
 import os
 import random
+import time
 import shutil
 from datetime import datetime, timezone
 
@@ -263,6 +264,8 @@ def run_architect_search(
     large_backbones=False,
     promote_top_k=2,
     promote_epochs=None,
+    target_accuracy=None,
+    time_budget_minutes=None,
 ):
     """Run mutation-based NAS and persist an auditable search history.
 
@@ -276,6 +279,12 @@ def run_architect_search(
     best distinct designs are re-trained for ``promote_epochs`` (default: twice
     the proxy budget) and the winner is chosen from that promotion round, so a
     fast starter cannot win on a 2-epoch sprint alone.
+
+    ``generations`` is a cap. With ``target_accuracy`` (validation accuracy, %)
+    the search stops after the first generation whose best design reaches it;
+    with ``time_budget_minutes`` it stops after the generation that runs past
+    the budget. Either way the promotion round still runs, and the summary
+    records why the search ended (``stop_reason``).
     """
     if generations < 1 or population_size < 2:
         raise ValueError("generations must be >= 1 and population_size must be >= 2")
@@ -286,6 +295,11 @@ def run_architect_search(
     promote_epochs = promote_epochs or min(10, proxy_epochs * 2)
     if promote_top_k < 0 or not 1 <= promote_epochs <= 10:
         raise ValueError("promote_top_k must be >= 0 and promote_epochs between 1 and 10")
+    if target_accuracy is not None and not 0 < target_accuracy <= 100:
+        raise ValueError("target_accuracy must be a validation accuracy between 0 and 100")
+    if time_budget_minutes is not None and time_budget_minutes <= 0:
+        raise ValueError("time_budget_minutes must be positive")
+    search_started = time.monotonic()
 
     neuroforge_core.set_random_seed(seed)
     rng = random.Random(seed)
@@ -306,6 +320,8 @@ def run_architect_search(
     cache_hits = 0
     evaluations_run = 0
     stopped_early = False
+    stop_reason = "generation_cap"
+    target_reached_at = None
 
     neuroforge_core.validate_config(MANUAL_BASELINE_CONFIG)
     evaluations_run += 1
@@ -337,6 +353,7 @@ def run_architect_search(
     for generation in range(1, generations + 1):
         if should_stop and should_stop():
             stopped_early = True
+            stop_reason = "stopped_by_user"
             break
         if st_callback:
             st_callback({"type": "generation", "current": generation, "total": generations})
@@ -420,6 +437,12 @@ def run_architect_search(
                 st_callback({"type": "new_best", "gen": generation, "accuracy": generation_best["accuracy"], "precision": generation_best["precision"], "f1": generation_best["f1"], "config": best_config})
         previous_generation = generation_results
         _write_json(os.path.join(run_dir, "search_history.json"), history)
+        best_accuracy_so_far = max(item["accuracy"] for item in history)
+        if target_accuracy is not None and best_accuracy_so_far >= target_accuracy:
+            target_reached_at = generation
+            stop_reason = "target_reached"
+        elif time_budget_minutes is not None and (time.monotonic() - search_started) / 60 >= time_budget_minutes and generation < generations:
+            stop_reason = "time_budget"
         if generation_callback:
             generation_callback(generation, {
                 "best_candidate_id": generation_best["candidate_id"],
@@ -429,7 +452,13 @@ def run_architect_search(
                 "f1": generation_best["f1"],
                 "score": generation_best["score"],
                 "candidate_count": len(generation_results),
+                "target_accuracy": target_accuracy,
+                "target_reached": target_reached_at is not None,
             })
+        if stop_reason in ("target_reached", "time_budget"):
+            if st_callback:
+                st_callback({"type": "search_stop", "reason": stop_reason, "generation": generation, "best_accuracy": best_accuracy_so_far, "target_accuracy": target_accuracy})
+            break
 
     if best_result is None:
         raise RuntimeError("Search was stopped before any candidate was evaluated")
@@ -502,8 +531,14 @@ def run_architect_search(
         "run_dir": run_dir,
         "seed": seed,
         "generations": generations,
-        "generations_completed": max(item["generation"] for item in history),
+        "generations_completed": max(item["generation"] for item in history if item.get("stage") != "promotion"),
         "stopped_early": stopped_early,
+        "stop_reason": stop_reason,
+        "target_accuracy": target_accuracy,
+        "target_reached": target_reached_at is not None,
+        "target_reached_at_generation": target_reached_at,
+        "time_budget_minutes": time_budget_minutes,
+        "search_minutes": round((time.monotonic() - search_started) / 60, 2),
         "population_size": population_size,
         "proxy_epochs": proxy_epochs,
         "search_space": search_space,

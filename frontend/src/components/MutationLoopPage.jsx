@@ -5,7 +5,14 @@ import { ArrowLeft, BarChart3, Database, Download, Info, Moon, Play, RotateCcw, 
 import soundEngine from '../utils/soundEngine';
 import { BACKBONE_LABELS, backboneLabel, finetuneLabel, isPretrained } from '../evidence/api';
 
-const initialSearch = { generations: 3, population: 6, proxyEpochs: 2, space: 'hybrid', largeBackbones: false };
+const initialSearch = { generations: 8, population: 6, proxyEpochs: 2, space: 'hybrid', largeBackbones: false, useTarget: true, target: 90, timeBudget: '' };
+
+const STOP_REASONS = {
+  target_reached: 'Target reached',
+  generation_cap: 'Generation cap reached',
+  time_budget: 'Time budget used up',
+  stopped_by_user: 'Stopped by you',
+};
 const SAVED_RUNS_KEY = 'neuroforge:saved-runs:v1';
 
 const readSavedRuns = () => {
@@ -346,6 +353,8 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, onNav
         proxy_epochs: Number(search.proxyEpochs),
         search_space: dataset.modality === 'audio' ? 'scratch' : search.space,
         large_backbones: Boolean(search.largeBackbones),
+        target_accuracy: search.useTarget && search.target !== '' ? Number(search.target) : null,
+        time_budget_minutes: search.timeBudget !== '' ? Number(search.timeBudget) : null,
         dataset_dir: dataset.dataset_root,
       }));
     };
@@ -369,7 +378,14 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, onNav
       }
       if (message.type === 'search_completed') {
         finished = true;
-        setSearchNotice(message.stopped_early ? 'Search stopped. The best design so far is kept below.' : 'Search finished. The winner is crowned below; train it in 03 / ship.');
+        const reached = message.stop_reason === 'target_reached';
+        setSearchNotice(message.stopped_early
+          ? 'Search stopped. The best design so far is kept below.'
+          : reached
+            ? `Target of ${message.target_accuracy}% validation accuracy reached in generation ${message.generations_completed}. The winner is crowned below; train it in step 03.`
+            : message.target_accuracy
+              ? `${STOP_REASONS[message.stop_reason] || 'Search finished'} after ${message.generations_completed} generations without reaching ${message.target_accuracy}%. The best design is crowned below; raise the generation cap, the population or the proxy epochs to keep searching.`
+              : 'Search finished. The winner is crowned below; train it in step 03.');
         setSearchStage(message.stopped_early ? 'stopped' : 'complete');
         setSearching(false);
         soundEngine.championChord(true);
@@ -618,7 +634,7 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, onNav
             <section id="nf-loop-phase-mutate" className="nf-loop-panel nf-loop-search-panel nf-scroll-reveal" data-scroll-reveal="loop-mutate">
               <div className="nf-loop-panel-heading"><div><p className="nf-kicker">02 / mutate</p><h2>Set the search budget.</h2></div><span className="nf-loop-search-state">{searching ? <><RotateCcw className="nf-spin" size={14} /> {stageLabel(searchStage)}</> : stageLabel(searchStage)}</span></div>
               <div className="nf-loop-controls">
-                <label>Generations<input type="number" min="1" max="20" value={search.generations} disabled={searching} onChange={(event) => setSearch({ ...search, generations: event.target.value })} /></label>
+                <label>{search.useTarget ? 'Max generations' : 'Generations'}<input type="number" min="1" max="30" value={search.generations} disabled={searching} onChange={(event) => setSearch({ ...search, generations: event.target.value })} /></label>
                 <label>Population / generation<input type="number" min="2" max="24" value={search.population} disabled={searching} onChange={(event) => setSearch({ ...search, population: event.target.value })} /></label>
                 <label>Proxy epochs / candidate<input type="number" min="1" max="5" value={search.proxyEpochs} disabled={searching} onChange={(event) => setSearch({ ...search, proxyEpochs: event.target.value })} /></label>
                 {searching ? (
@@ -626,6 +642,19 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, onNav
                 ) : (
                   <button className="nf-loop-button nf-loop-button-accent" onClick={startSearch} disabled={!dataset || training || resnetTraining}><Play size={15} fill="currentColor" /> Start mutation search</button>
                 )}
+              </div>
+              <div className="nf-loop-target">
+                <label className="nf-loop-target-toggle">
+                  <input type="checkbox" checked={search.useTarget} disabled={searching} onChange={(event) => setSearch({ ...search, useTarget: event.target.checked })} />
+                  <span>Search until a target</span>
+                </label>
+                <label>Target validation accuracy (%)<input type="number" min="1" max="100" step="0.5" value={search.target} disabled={searching || !search.useTarget} onChange={(event) => setSearch({ ...search, target: event.target.value })} /></label>
+                <label>Time budget, minutes (optional)<input type="number" min="1" max="1440" placeholder="no limit" value={search.timeBudget} disabled={searching} onChange={(event) => setSearch({ ...search, timeBudget: event.target.value })} /></label>
+                <p className="nf-loop-muted nf-loop-target-note">
+                  {search.useTarget
+                    ? `Stops after the first generation whose best design reaches ${search.target || '—'}% on validation, or after ${search.generations} generations, whichever comes first. Proxy scores use short training, so final training usually lands higher.`
+                    : `Runs exactly ${search.generations} generations.`}
+                </p>
               </div>
               <div className="nf-loop-space" role="radiogroup" aria-label="Search space">
                 <button type="button" role="radio" aria-checked={search.space === 'hybrid'} className={`nf-loop-space-option ${search.space === 'hybrid' ? 'is-active' : ''}`} disabled={searching || dataset?.modality === 'audio'} onClick={() => setSearch({ ...search, space: 'hybrid' })}>
@@ -656,7 +685,9 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, onNav
                   <div className="nf-search-progress-meta">
                     <div className="nf-search-progress-label">
                       <span className={`nf-status-dot ${searching ? 'animate-pulse' : ''}`} style={{ background: searching ? '#00f0ff' : '#00f5a0' }} />
-                      <strong>{searching ? `Forging generation ${currentGeneration} of ${search.generations}` : savedSearch.stopped_early ? 'Search stopped early' : 'Search complete'}</strong>
+                      <strong>{searching
+                        ? `Forging generation ${currentGeneration}${search.useTarget ? ` · up to ${search.generations}, target ${search.target}%` : ` of ${search.generations}`}`
+                        : savedSearch.stop_reason ? `${STOP_REASONS[savedSearch.stop_reason] || 'Search complete'}${savedSearch.target_accuracy ? ` · target ${savedSearch.target_accuracy}%` : ''}` : savedSearch.stopped_early ? 'Search stopped early' : 'Search complete'}</strong>
                       <span>· {evaluatedCount > totalExpected
                         ? `${totalExpected} designs evaluated + ${evaluatedCount - totalExpected} promotion re-trains`
                         : `${evaluatedCount} of ${totalExpected} designs evaluated`}</span>

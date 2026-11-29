@@ -610,6 +610,7 @@ def test_model_cards_one_per_dataset_ranked_against_its_own_baselines(client, sa
     # The manual CNN (40%, same 1000 params in this fixture) is not better, so NEUROFORGE is efficient.
     assert pets_card["efficient"] is True and pets_card["dataset_path"].endswith("pets")
     assert pets_card["dataset_available"] is False  # fixture folders are not created on disk
+    assert pets_card["recommendation"] is None  # NEUROFORGE is not beaten here
 
     zipped = client.get("/api/download/model-bundle", params={"bundle_id": pets_card["bundle_id"]})
     assert zipped.status_code == 200 and zipped.content[:2] == b"PK"
@@ -622,3 +623,36 @@ def test_noise_margin_turns_small_gaps_into_ties():
     assert server._noise_margin(94.4, 94.5, 1109) > 0.1  # one image on Oxford Pets is a tie
     assert server._noise_margin(34.1, 93.2, 44) < 59.1   # a 59-point gap is not
     assert server._tier(1, 0) == "S" and server._tier(3, 4) == "A" and server._tier(5, 59) == "D"
+
+
+def test_losing_card_recommends_the_winning_baseline(client, sandbox):
+    runs, data = sandbox / "runs", sandbox / "data" / "leaves"
+    _fake_bundle(runs, "R1", "model-dynamic-20260101T000000Z", data, accuracy=40, valid_f1=40, lineage=[{"candidate_id": "R1-G01-C01", "generation": 1}], samples=500)
+    _fake_bundle(runs, "B1", "model-resnet18-20260101T000000Z", data, accuracy=93, valid_f1=93, mode="transfer_learning_resnet18", samples=500)
+    card = client.get("/api/neuroforge-models").json()["cards"][0]
+    assert card["rank"] == 2 and card["tier"] == "D"
+    assert card["recommendation"]["label"] == "ResNet-18" and card["recommendation"]["bundle_id"] == "B1/model-resnet18-20260101T000000Z"
+    assert client.get("/api/download/model-bundle", params={"bundle_id": card["recommendation"]["bundle_id"]}).status_code == 200
+
+
+@pytest.mark.parametrize("target, budget, reason, generations_done", [
+    (1.0, None, "target_reached", 1),      # any design clears 1%: stop after generation 1
+    (None, None, "generation_cap", 3),     # no target: run every generation (the tiny data reaches 100%, so no target is "unreachable")
+    (None, 1e-6, "time_budget", 1),        # budget gone after the first generation
+])
+def test_search_stops_at_target_cap_or_budget(sandbox, tiny_dataset, target, budget, reason, generations_done):
+    result = architect.run_architect_search(
+        generations=3, population_size=2, proxy_epochs=1, dataset_dir=str(tiny_dataset),
+        output_dir=str(sandbox), search_space="scratch", promote_top_k=1,
+        target_accuracy=target, time_budget_minutes=budget,
+    )
+    summary = result["metadata"]
+    assert summary["stop_reason"] == reason and summary["generations_completed"] == generations_done
+    assert summary["target_reached"] is (reason == "target_reached")
+    assert summary["promotion"]["candidates"], "the promotion round still runs after an early stop"
+
+
+def test_search_rejects_nonsense_targets(sandbox, tiny_dataset):
+    for kwargs in ({"target_accuracy": 0}, {"target_accuracy": 120}, {"time_budget_minutes": -5}):
+        with pytest.raises(ValueError):
+            architect.run_architect_search(generations=1, population_size=2, proxy_epochs=1, dataset_dir=str(tiny_dataset), output_dir=str(sandbox), **kwargs)
