@@ -131,7 +131,11 @@ Two model families compete in one population (the default `hybrid` search space;
 | **From scratch** (DynamicCNN, random init) | 2–5 conv blocks; filters 16/32/64/128; kernels 3/5; plain, residual or depthwise blocks; ReLU/GELU/SiLU; BatchNorm, pooling, dropout 0–0.4; input 64/96/128 px |
 | **Pretrained backbone** (ImageNet weights, new head) | backbone ResNet-18 / EfficientNet-B0 / MobileNet-V3 Small (plus ResNet-50 / ConvNeXt-Tiny / EfficientNet-V2-S with `--large-backbones`); fine-tune the head only, head + last stage, or everything; learning rate 3e-4 / 1e-3 / 3e-3 (backbone at ×0.1); input 160/192/224 px; standard or TrivialAugment; label smoothing 0 / 0.1; head dropout |
 
+On audio data both families compete too. Scratch CNNs read the 64-band log-mel spectrogram directly (their final pool keeps 8 frequency rows so they can tell pitches apart); pretrained backbones read it as a picture, resized to their input size and copied into three channels.
+
 Generation 1 holds the scratch seed design, one seed per backbone and mutations of both. Each later generation keeps its elite and breeds mutated children from the top half. A child can also switch family (scratch → pretrained 10%, pretrained → scratch 5%), recorded in its lineage. Frozen BatchNorm layers keep their ImageNet statistics during training.
+
+**Search until a target.** `--generations` (or *Max generations* in the studio) is a cap. With a target (`--target-accuracy 90`, on by default at 90% in the studio's Search step) the search stops after the first generation whose best design reaches that **validation** accuracy; with `--time-budget MIN` it stops after the generation that runs past the budget. The summary records `stop_reason` (`target_reached`, `generation_cap`, `time_budget`, `stopped_by_user`). Proxy scores come from short training, so a design that reaches the target in the search usually lands higher after final training; the target is a stopping rule, not a promise about test accuracy.
 
 After the last generation a **promotion round** re-trains the best two distinct designs for twice the proxy budget and picks the winner from those longer runs, so a design that only starts fast cannot win on a 2-epoch sprint.
 
@@ -151,7 +155,18 @@ runs/<run_id>/
     split_manifest.json  metrics.json  lineage.json  README.md
 ```
 
-A search never touches the active model. A training run writes its bundle first and only then promotes it to `best_model_weights.pth` / `best_model_metadata.json` / `best_model_config.json`, which the API serves. The studio's Ship section downloads the bundle as a zip.
+A search never touches the active model. A training run writes its bundle first and only then promotes it to `best_model_weights.pth` / `best_model_metadata.json` / `best_model_config.json`, which the API serves.
+
+## Model cards (Ship)
+
+The Ship page shows one card per dataset NEUROFORGE has trained on (`GET /api/neuroforge-models`):
+
+- **Which model:** NEUROFORGE's best bundle on that dataset, chosen on validation F1. A bundle is NEUROFORGE's when it came out of a search (non-empty `lineage.json`); fixed-config manual-CNN bundles and transfer bundles are the baselines.
+- **Rank:** its place by sealed test accuracy among the latest run of every baseline type on the same dataset and test split (the numbers the Compare page shows). A gap smaller than 1.96 standard errors of the two scores is a tie. Letters: **S** best or tied with the best, **A** within 5 points of the leader, **B** within 15, **C** within 30, **D** further. No baselines means *unranked*.
+- **Efficient:** no model on that dataset is both meaningfully more accurate and no larger, or as accurate and strictly smaller.
+- **Trained on:** the dataset folder, size and split, with *Use this dataset* (mounts it) and *Download model* (that card's own bundle, `GET /api/download/model-bundle?bundle_id=…`).
+- **When a baseline wins,** the card says so and offers that baseline's bundle, so the user still leaves with the best model for their data.
+- **Names** (NEURO-AXIOM, …) are derived from the bundle id: stable across reloads and unique among the cards.
 
 ## Repository map
 
@@ -169,8 +184,9 @@ A search never touches the active model. A training run writes its bundle first 
 
 ## Roadmap
 
-1. ~~Larger image benchmark (Oxford-IIIT Pet)~~ and ESC-50 done above; next longer final training for the Pets winner, and pretrained audio backbones.
-2. Repeated seeds with mean ± spread, and a matched random-search baseline to test whether parent-guided mutation helps.
+1. ~~Larger image benchmark (Oxford-IIIT Pet)~~ and ESC-50 done above; ~~pretrained audio backbones~~ done (spectrogram adapter, in the search and as baselines). Next: longer final training for the Pets winner.
+2. Repeated seeds with mean ± spread (ESC-50: seeds 42 and 7 with the hybrid search), and a matched random-search baseline to test whether parent-guided mutation helps.
 3. Grouped splits / near-duplicate audit for datasets with multiple crops of one source image.
 4. ~~Search over pretrained backbones and their fine-tuning recipe~~ done (hybrid search space, see above). Next: ensembles of the top designs, kept only if they beat the best single model on validation.
 5. ONNX / Core ML export with measured on-device latency.
+6. ~~Search until a target score~~ done (`--target-accuracy`, `--time-budget`).
