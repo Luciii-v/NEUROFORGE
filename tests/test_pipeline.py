@@ -565,3 +565,60 @@ def test_deep_audio_model_pools_below_frequency_bins():
                                            frequency_bins=neuroforge_core.AUDIO_FREQUENCY_BINS).eval()
         with torch.no_grad():
             assert model(torch.zeros(2, 1, 64, 251)).shape == (2, 50)
+
+
+def _fake_bundle(runs, run_id, name, dataset_root, accuracy, valid_f1, mode="dynamic_cnn", lineage=None, config=None, samples=100):
+    bundle = runs / run_id / name
+    bundle.mkdir(parents=True)
+    (bundle / "metrics.json").write_text(json.dumps({
+        "bundle_id": f"{run_id}/{name}", "run_id": run_id, "training_complete": True, "training_mode": mode,
+        "dataset": {"dataset_root": str(dataset_root), "modality": "image", "num_classes": 3},
+        "held_out_test_metrics": {"accuracy": accuracy, "f1": accuracy - 1, "sample_count": samples, "inference_latency_per_sample_seconds": 0.002},
+        "validation_metrics": {"f1": valid_f1, "accuracy": valid_f1}, "parameters": 1000,
+        "trained_config": config or dict(architect.DEFAULT_CONFIG),
+    }))
+    (bundle / "lineage.json").write_text(json.dumps(lineage or []))
+
+
+def test_model_cards_one_per_dataset_ranked_against_its_own_baselines(client, sandbox):
+    runs = sandbox / "runs"  # the sandbox fixture points server.RUNS_DIR here
+    pets, birds = sandbox / "data" / "pets", sandbox / "data" / "birds"
+    winner = [{"candidate_id": "R1-G03-C02", "generation": 3}]
+    # pets: two NEUROFORGE models; the card must take the better *validation* one, not the better test one.
+    _fake_bundle(runs, "R1", "model-dynamic-20260101T000000Z", pets, accuracy=90, valid_f1=70, lineage=winner)
+    _fake_bundle(runs, "R1", "model-dynamic-20260102T000000Z", pets, accuracy=80, valid_f1=85, lineage=winner)
+    _fake_bundle(runs, "B1", "model-resnet18-20260101T000000Z", pets, accuracy=88, valid_f1=88, mode="transfer_learning_resnet18")
+    _fake_bundle(runs, "B2", "model-resnet18-20260105T000000Z", pets, accuracy=70, valid_f1=60, mode="transfer_learning_resnet18")  # latest run counts
+    _fake_bundle(runs, "B3", "model-dynamic-20260101T000000Z", pets, accuracy=40, valid_f1=40, config=dict(architect.MANUAL_BASELINE_CONFIG))
+    _fake_bundle(runs, "B4", "model-dynamic-20260101T000001Z", pets, accuracy=99, valid_f1=99, config={**architect.DEFAULT_CONFIG, "filters": [8, 8, 8]})  # one-off, ignored
+    _fake_bundle(runs, "B5", "model-efficientnet_b0-20260101T000000Z", pets, accuracy=95, valid_f1=95, mode="transfer_learning_efficientnet_b0", samples=50)  # other split size
+    # birds: NEUROFORGE only, so it is unranked.
+    _fake_bundle(runs, "R2", "model-dynamic-20260103T000000Z", birds, accuracy=60, valid_f1=60, lineage=[{"candidate_id": "R2-G01-C01", "generation": 1}])
+
+    payload = client.get("/api/neuroforge-models").json()
+    cards = {card["dataset"]: card for card in payload["cards"]}
+    assert set(cards) == {"pets", "birds"}
+    pets_card = cards["pets"]
+    assert pets_card["accuracy"] == 80 and pets_card["generation"] == 3
+    assert [row["label"] for row in pets_card["field"]] == ["NEUROFORGE", "ResNet-18", "Manual 2-layer CNN"]
+    assert pets_card["rank"] == 1 and pets_card["field_size"] == 3 and pets_card["tier"] == "S"
+    assert cards["birds"]["rank"] is None and cards["birds"]["tier"] is None
+    assert cards["pets"]["name"] != cards["birds"]["name"] and cards["pets"]["name"].startswith("NEURO-")
+    assert client.get("/api/neuroforge-models").json()["cards"][0]["name"] in {c["name"] for c in payload["cards"]}  # stable
+    # 80% vs ResNet's 70% on 100 samples is inside the noise: a tie, still ranked 1st.
+    assert pets_card["tied_with"] == ["ResNet-18"] and pets_card["noise_margin"] > 10
+    # The manual CNN (40%, same 1000 params in this fixture) is not better, so NEUROFORGE is efficient.
+    assert pets_card["efficient"] is True and pets_card["dataset_path"].endswith("pets")
+    assert pets_card["dataset_available"] is False  # fixture folders are not created on disk
+
+    zipped = client.get("/api/download/model-bundle", params={"bundle_id": pets_card["bundle_id"]})
+    assert zipped.status_code == 200 and zipped.content[:2] == b"PK"
+    for bad in ("../../etc", "R1", "R1/../R2/model-dynamic-20260103T000000Z/..", "/etc/passwd"):
+        assert client.get("/api/download/model-bundle", params={"bundle_id": bad}).status_code == 404, bad
+
+
+def test_noise_margin_turns_small_gaps_into_ties():
+    import server
+    assert server._noise_margin(94.4, 94.5, 1109) > 0.1  # one image on Oxford Pets is a tie
+    assert server._noise_margin(34.1, 93.2, 44) < 59.1   # a 59-point gap is not
+    assert server._tier(1, 0) == "S" and server._tier(3, 4) == "A" and server._tier(5, 59) == "D"

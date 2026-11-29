@@ -14,6 +14,7 @@ with no metrics — never with placeholder figures.
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import os
@@ -314,6 +315,190 @@ def get_history():
         "metadata": active["metadata"],
         "config": active["config"],
     }
+
+
+# ---------------------------------------------------------------------------
+# NEUROFORGE model cards: one per dataset, ranked against that dataset's baselines
+# ---------------------------------------------------------------------------
+
+SPECIMEN_NAMES = (
+    "TITAN", "ORACLE", "VECTOR", "AXIOM", "NOVA", "PRISM", "CIPHER", "ZENITH",
+    "ATLAS", "QUASAR", "AEGIS", "HALCYON", "VORTEX", "LYNX", "SPECTRE", "MERIDIAN",
+)
+BASELINE_LABELS = {
+    "manual_cnn": "Manual 2-layer CNN",
+    "efficientnet_b0": "EfficientNet-B0",
+    "resnet18": "ResNet-18",
+    "mobilenet_v3": "MobileNet-V3 Small",
+    "shufflenet_v2": "ShuffleNet-V2 0.5x",
+}
+# Letter grade from the gap to the best model on the same test split. Gaps inside the
+# measurement noise of the two scores are ties, so a one-image difference is not a rank.
+TIER_RULE = ("S: best, or tied with the best within measurement noise · A: within 5 pts of the leader · "
+             "B: within 15 · C: within 30 · D: further · tie = gap under 1.96 standard errors of the two test scores")
+
+
+def _tier(rank, gap):
+    if rank == 1:
+        return "S"
+    return "A" if gap <= 5 else "B" if gap <= 15 else "C" if gap <= 30 else "D"
+
+
+def _noise_margin(acc_a, acc_b, n):
+    """95% margin (percentage points) for the difference of two accuracies measured on n test samples."""
+    if not n:
+        return 0.0
+    var = sum((a / 100) * (1 - a / 100) / n for a in (acc_a, acc_b))
+    return 196.0 * var ** 0.5
+
+
+def _bundle_records():
+    """Every trained bundle with a sealed-test score, labelled by who made it.
+
+    A bundle is NEUROFORGE's when it came out of a search (non-empty lineage).
+    Fixed-config bundles with no lineage are the manual CNN baseline; transfer
+    bundles are the pretrained baselines.
+    """
+    records = []
+    if not RUNS_DIR.exists():
+        return records
+    for metrics_path in RUNS_DIR.glob("*/model-*/metrics.json"):
+        bundle = metrics_path.parent
+        metrics = load_json(metrics_path) or {}
+        test = metrics.get("held_out_test_metrics") or {}
+        dataset = metrics.get("dataset") or {}
+        if not metrics.get("training_complete") or test.get("accuracy") is None or not dataset.get("dataset_root"):
+            continue
+        lineage = load_json(bundle / "lineage.json") or []
+        mode = str(metrics.get("training_mode") or "")
+        if mode.startswith("transfer_learning_"):
+            owner, kind = "baseline", mode.removeprefix("transfer_learning_")
+        elif lineage:
+            owner, kind = "neuroforge", "neuroforge"
+        else:
+            config = metrics.get("trained_config") or metrics.get("config") or {}
+            if any(config.get(key) != value for key, value in architect.MANUAL_BASELINE_CONFIG.items()):
+                continue  # a hand-trained one-off, neither NEUROFORGE's nor the fixed baseline
+            owner, kind = "baseline", "manual_cnn"
+        records.append({
+            "bundle": bundle, "metrics": metrics, "test": test, "dataset": dataset,
+            "lineage": lineage, "owner": owner, "kind": kind,
+            "valid_key": ((metrics.get("validation_metrics") or {}).get("f1") or 0,
+                          (metrics.get("validation_metrics") or {}).get("accuracy") or 0,
+                          bundle.name),
+        })
+    return records
+
+
+def _specimen_name(bundle_id, taken):
+    start = int(hashlib.sha256(bundle_id.encode()).hexdigest(), 16) % len(SPECIMEN_NAMES)
+    for offset in range(len(SPECIMEN_NAMES)):
+        name = f"NEURO-{SPECIMEN_NAMES[(start + offset) % len(SPECIMEN_NAMES)]}"
+        if name not in taken:
+            return name
+    return f"NEURO-{bundle_id[-6:].upper()}"
+
+
+@app.get("/api/neuroforge-models")
+def list_neuroforge_models():
+    """One card per dataset: NEUROFORGE's best model there and its place among that dataset's models.
+
+    The card model is chosen on validation F1 (never on test). The rank orders it by sealed
+    test accuracy against the most recent bundle of every baseline type trained on the same
+    dataset and test split size: the same baselines the Compare page shows.
+    """
+    active_bundle = (resolve_active_model()["metadata"] or {}).get("bundle_id")
+    groups: Dict[str, list] = {}
+    for record in _bundle_records():
+        root = str(Path(record["dataset"]["dataset_root"]).resolve())
+        groups.setdefault(root, []).append(record)
+
+    cards, taken = [], set()
+    for root, records in groups.items():
+        ours = [r for r in records if r["owner"] == "neuroforge"]
+        if not ours:
+            continue
+        pick = max(ours, key=lambda r: r["valid_key"])
+        sample_count = pick["test"].get("sample_count")
+        best_by_kind = {}
+        for r in records:
+            if r["owner"] != "baseline" or r["test"].get("sample_count") != sample_count:
+                continue
+            if r["kind"] not in best_by_kind or r["bundle"].name.rsplit("-", 1)[-1] > best_by_kind[r["kind"]]["bundle"].name.rsplit("-", 1)[-1]:
+                best_by_kind[r["kind"]] = r
+        ours_acc = pick["test"]["accuracy"]
+        ours_params = pick["metrics"].get("parameters")
+        field = [{"label": "NEUROFORGE", "accuracy": ours_acc, "parameters": ours_params, "is_neuroforge": True}] + [
+            {"label": BASELINE_LABELS.get(kind, kind), "accuracy": r["test"]["accuracy"],
+             "parameters": r["metrics"].get("parameters"), "is_neuroforge": False}
+            for kind, r in best_by_kind.items()
+        ]
+        field.sort(key=lambda row: -row["accuracy"])
+        for row in field:
+            if not row["is_neuroforge"]:
+                margin = _noise_margin(row["accuracy"], ours_acc, sample_count)
+                row["tied_with_neuroforge"] = abs(row["accuracy"] - ours_acc) <= margin
+                row["significantly_better"] = row["accuracy"] - ours_acc > margin
+        # Rank counts only the models that beat NEUROFORGE by more than the noise.
+        rank = 1 + sum(1 for row in field if row.get("significantly_better"))
+        leader = field[0]
+        gap = max(0.0, leader["accuracy"] - ours_acc)
+        ranked = len(field) > 1
+        tied_with = [row["label"] for row in field if row.get("tied_with_neuroforge")]
+        # Pareto: no model is both smaller (or equal) and meaningfully more accurate,
+        # and none matches its accuracy (within noise) with strictly fewer parameters.
+        dominated_by = [
+            row["label"] for row in field
+            if not row["is_neuroforge"] and ours_params and row.get("parameters")
+            and row["parameters"] <= ours_params
+            and (row["significantly_better"] or (row["tied_with_neuroforge"] and row["parameters"] < ours_params))
+        ]
+
+        metrics, dataset = pick["metrics"], pick["dataset"]
+        bundle_id = metrics.get("bundle_id") or f"{pick['bundle'].parent.name}/{pick['bundle'].name}"
+        name = _specimen_name(bundle_id, taken)
+        taken.add(name)
+        last = pick["lineage"][-1] if pick["lineage"] else {}
+        config = metrics.get("trained_config") or metrics.get("config") or {}
+        latency = pick["test"].get("inference_latency_per_sample_seconds")
+        cards.append({
+            "name": name,
+            "bundle_id": bundle_id,
+            "run_id": metrics.get("run_id"),
+            "serving": bundle_id == active_bundle,
+            "dataset": Path(root).name,
+            "dataset_root": root,
+            "dataset_path": str(Path(root).relative_to(PROJECT_ROOT)) if Path(root).is_relative_to(PROJECT_ROOT) else root,
+            "dataset_available": Path(root).is_dir(),
+            "dataset_format": dataset.get("format"),
+            "dataset_samples": dataset.get("num_samples"),
+            "dataset_splits": dataset.get("splits"),
+            "modality": dataset.get("modality", "image"),
+            "num_classes": metrics.get("num_classes") or dataset.get("num_classes"),
+            "test_samples": sample_count,
+            "accuracy": ours_acc,
+            "f1": pick["test"].get("f1"),
+            "latency_ms": latency * 1000 if latency is not None else None,
+            "parameters": metrics.get("parameters"),
+            "config": config,
+            "pretrained": neuroforge_core.is_pretrained_config(config) if config else False,
+            "candidate_id": last.get("candidate_id"),
+            "generation": last.get("generation"),
+            "trained_at": pick["bundle"].name.rsplit("-", 1)[-1],
+            "rank": rank if ranked else None,
+            "field_size": len(field) if ranked else None,
+            "tier": _tier(rank, gap) if ranked else None,
+            "tied_with": tied_with,
+            "noise_margin": round(_noise_margin(ours_acc, leader["accuracy"], sample_count), 2) if ranked else None,
+            "efficient": bool(ranked and not dominated_by),
+            "dominated_by": dominated_by,
+            "leader": None if not ranked or leader["is_neuroforge"] else {"label": leader["label"], "accuracy": leader["accuracy"]},
+            "gap_to_leader": round(gap, 2) if ranked else None,
+            "field": field if ranked else [],
+            "neuroforge_models_on_dataset": len(ours),
+        })
+    cards.sort(key=lambda card: (not card["serving"], card["dataset"]))
+    return {"cards": cards, "tier_rule": TIER_RULE}
 
 
 @app.get("/api/runs")
@@ -1050,6 +1235,17 @@ def download_config():
     RUNS_DIR.mkdir(exist_ok=True)
     architect._write_json(str(path), active["config"])
     return FileResponse(path, filename="best_model_config.json")
+
+
+@app.get("/api/download/model-bundle")
+def download_model_bundle(bundle_id: str):
+    """Zip of any trained bundle by id (``<run_id>/model-…``), for the per-dataset model cards."""
+    candidate = (RUNS_DIR / bundle_id).resolve()
+    if (not candidate.is_relative_to(RUNS_DIR.resolve()) or candidate.parent.parent != RUNS_DIR.resolve()
+            or not candidate.name.startswith("model-") or not (candidate / "metrics.json").is_file()):
+        raise HTTPException(status_code=404, detail="No such model bundle.")
+    archive = shutil.make_archive(str(RUNS_DIR / f".export_{candidate.name}"), "zip", candidate)
+    return FileResponse(archive, filename=f"neuroforge-{candidate.parent.name}-{candidate.name}.zip")
 
 
 @app.get("/api/download/bundle")

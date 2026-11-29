@@ -2490,3 +2490,42 @@ input:focus-visible {
   .nf-loop-heading.nf-loop-heading-compact { grid-template-columns: 1fr; gap: 1rem; }
   .nf-loop-heading.nf-loop-heading-compact h1 { white-space: normal; font-size: clamp(2.2rem, 9vw, 3.2rem); }
 }
+
+/* Ship: one specimen card per dataset NEUROFORGE has trained on. */
+.nf-ship-section.nf-ship-gallery { display: block; }
+.nf-ship-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(18rem, 0.9fr);
+  gap: 1.5rem 4rem;
+  align-items: end;
+  padding-bottom: clamp(2rem, 4vw, 3rem);
+  border-bottom: 1px solid rgba(245, 241, 232, 0.12);
+}
+.nf-ship-head-aside .nf-chapter-copy { margin: 0; max-width: 34rem; }
+.nf-ship-head-aside .nf-ship-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1.25rem 1.75rem; margin-top: 1.5rem; }
+.nf-card-grid {
+  display: grid;
+  gap: clamp(1rem, 2.5vw, 2.5rem);
+  justify-content: center;
+  padding-top: clamp(1.5rem, 3vw, 2.5rem);
+}
+.nf-card-grid-1 { grid-template-columns: minmax(0, 380px); }
+.nf-card-grid-2 { grid-template-columns: repeat(2, minmax(0, 380px)); }
+.nf-card-grid-3 { grid-template-columns: repeat(3, minmax(0, 380px)); }
+.nf-card-grid { align-items: start; }
+.nf-card-grid > * { min-width: 0; padding-top: 0; }
+.nf-tier-rule, .nf-card-empty {
+  margin: 0.5rem 0 0;
+  text-align: center;
+  color: rgba(245, 241, 232, 0.55);
+  font: 0.72rem/1.5 'IBM Plex Mono', monospace;
+}
+.nf-card-empty { padding: 3rem 0 1rem; font-size: 0.85rem; }
+
+@media (max-width: 1180px) {
+  .nf-card-grid-3 { grid-template-columns: repeat(2, minmax(0, 380px)); }
+}
+@media (max-width: 860px) {
+  .nf-ship-head { grid-template-columns: 1fr; }
+  .nf-card-grid-2, .nf-card-grid-3 { grid-template-columns: minmax(0, 380px); }
+}

@@ -2,18 +2,47 @@ import React, { useState, useRef } from 'react';
 import { Award, Zap, Cpu, Sparkles, Download, Copy, Check, Share2, Layers, ShieldCheck } from 'lucide-react';
 import soundEngine from '../utils/soundEngine';
 
-export default function HolographicSpecimenCard({
-  modelName = 'NEURO-TITAN // G5-CHAMPION',
-  accuracy = '—',
-  f1 = '—',
-  latency = 1.83,
-  paramCount = '—',
-  datasetName = 'Fruits Classification (9 Classes)',
-  numClasses = 9,
-  generation = 5,
-  config = null,
-  onClose = null,
-}) {
+const TIER_STYLE = {
+  S: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50 shadow-[0_0_10px_rgba(16,185,129,0.3)]',
+  A: 'bg-cyan-500/15 text-cyan-300 border-cyan-400/45',
+  B: 'bg-blue-500/15 text-blue-300 border-blue-400/40',
+  C: 'bg-amber-500/15 text-amber-300 border-amber-400/40',
+  D: 'bg-zinc-500/15 text-zinc-300 border-zinc-400/35',
+};
+
+const ordinal = (n) => `${n}${['th', 'st', 'nd', 'rd'][(n % 100 > 10 && n % 100 < 14) ? 0 : n % 10] || 'th'}`;
+const formatParams = (n) => (!Number.isFinite(n) ? '—' : n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : `${Math.round(n / 1e3)}k`);
+const prettyDataset = (name) => String(name || '').replace(/[_-]+/g, ' ').replace(/\bdataset\b/i, '').trim();
+
+/** A trading-card view of one NEUROFORGE model, built from /api/neuroforge-models. */
+export default function HolographicSpecimenCard({ card, tierRule = '', onUseDataset = null }) {
+  const config = card?.config || {};
+  const modelName = card?.name || 'NEUROFORGE';
+  const accuracy = Number.isFinite(card?.accuracy) ? card.accuracy.toFixed(1) : '—';
+  const f1 = Number.isFinite(card?.f1) ? card.f1.toFixed(1) : '—';
+  const latency = Number.isFinite(card?.latency_ms) ? card.latency_ms.toFixed(2) : '—';
+  const paramCount = formatParams(card?.parameters);
+  const datasetName = `${prettyDataset(card?.dataset)} (${card?.num_classes ?? '—'} classes)`;
+  const ranked = Boolean(card?.tier);
+  const dsLabel = prettyDataset(card?.dataset);
+  const tiedForFirst = ranked && card.rank === 1 && card.leader && card.tied_with?.includes(card.leader.label);
+  const rankBadge = ranked ? `RANK ${card.tier} // #${card.rank}${tiedForFirst ? '=' : ''} OF ${card.field_size}` : 'UNRANKED';
+  const rankNote = !ranked
+    ? 'No baselines trained on this dataset yet, so there is nothing to rank against.'
+    : tiedForFirst
+      ? `Tied for 1st of ${card.field_size} with ${card.leader.label}: the ${card.gap_to_leader.toFixed(1)}-pt gap is inside the ±${card.noise_margin.toFixed(1)}-pt noise of ${card.test_samples} test samples.`
+      : card.rank === 1
+        ? `Best of ${card.field_size} models on ${dsLabel}${card.tied_with?.length ? `, though not by more than the noise over ${card.tied_with.join(', ')}` : ''}.`
+        : `${ordinal(card.rank)} of ${card.field_size} on ${dsLabel} · ${card.gap_to_leader.toFixed(1)} pts behind ${card.leader?.label}.`;
+  const efficiencyNote = !ranked ? null : card.efficient
+    ? 'Efficient: no model here is both smaller and more accurate.'
+    : `Matched or beaten by a smaller model: ${card.dominated_by.join(', ')}.`;
+  const unit = card?.modality === 'audio' ? 'clips' : 'images';
+  const splits = card?.dataset_splits;
+  const [mounting, setMounting] = useState(false);
+  const origin = card?.pretrained
+    ? `${config.backbone || 'pretrained'} backbone · picked by search${card?.generation ? ` · gen ${card.generation}` : ''}`
+    : `evolved from scratch${card?.generation ? ` · gen ${card.generation}` : ''}${card?.candidate_id ? ` · ${card.candidate_id.split('-').slice(-2).join('-')}` : ''}`;
   const cardRef = useRef(null);
   const [rotateX, setRotateX] = useState(0);
   const [rotateY, setRotateY] = useState(0);
@@ -46,7 +75,7 @@ export default function HolographicSpecimenCard({
     setGlarePos({ x: 50, y: 50 });
   };
 
-  const shareText = `🏆 NEUROFORGE Evolved Model Champion: ${modelName}\n• Accuracy: ${accuracy}%\n• Macro F1: ${f1}%\n• Inference Latency: ${latency}ms (Apple Silicon MPS)\n• Parameters: ${paramCount}\nForged autonomously on hardware. #NEUROFORGE #DeepLearning`;
+  const shareText = `${modelName}: NEUROFORGE model trained on ${datasetName} (${card?.dataset_path || ''})\n• ${rankBadge}${ranked ? ` (${rankNote})` : ''}${efficiencyNote ? `\n• ${efficiencyNote}` : ''}\n• Test accuracy: ${accuracy}% · macro F1: ${f1}% (sealed test split, n=${card?.test_samples ?? '—'})\n• Latency: ${latency} ms per sample · ${paramCount} parameters\n• ${origin}\n#NEUROFORGE`;
 
   const handleCopyShare = () => {
     soundEngine.tick(1600, 0.015);
@@ -86,10 +115,10 @@ export default function HolographicSpecimenCard({
           <div className="relative z-10 flex items-center justify-between border-b border-white/[0.08] pb-3 mb-4">
             <div className="flex items-center gap-1.5 font-mono text-[10px] text-emerald-400 tracking-widest uppercase font-bold">
               <ShieldCheck size={13} className="text-emerald-400" />
-              <span>NEUROFORGE // SSR SPECIMEN</span>
+              <span className="truncate">NEUROFORGE // {card?.modality === 'audio' ? 'AUDIO' : 'IMAGE'}</span>
             </div>
-            <span className="font-mono text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 px-2 py-0.5 rounded-full font-bold shadow-[0_0_10px_rgba(16,185,129,0.3)]">
-              RANK S // CHAMPION
+            <span className={`font-mono text-[10px] border px-2 py-0.5 rounded-full font-bold whitespace-nowrap ${ranked ? TIER_STYLE[card.tier] : TIER_STYLE.D}`} title={tierRule}>
+              {rankBadge}
             </span>
           </div>
 
@@ -98,11 +127,48 @@ export default function HolographicSpecimenCard({
             <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-emerald-500/20 via-cyan-500/20 to-purple-500/20 border border-emerald-400/40 flex items-center justify-center text-emerald-300 mb-3 shadow-[0_0_20px_rgba(16,185,129,0.3)]">
               <Award size={24} />
             </div>
-            <h4 className="font-sans text-lg font-black text-white tracking-tight leading-tight">
+            <h4 className="font-sans text-lg font-black text-white tracking-tight leading-tight flex items-center gap-2 flex-wrap">
               {modelName}
+              {card?.serving && <span className="font-mono text-[9px] font-bold tracking-wider px-1.5 py-0.5 rounded bg-lime-300 text-black">SERVING NOW</span>}
             </h4>
-            <div className="font-mono text-[10px] text-zinc-400 mt-0.5">
-              AUTONOMOUS GENETIC EVOLUTION · GEN {generation}
+            <div className="font-mono text-[10px] text-zinc-400 mt-1 uppercase">{origin}</div>
+            <p className="font-mono text-[10.5px] leading-snug text-zinc-300 mt-2">{rankNote}</p>
+            {efficiencyNote && (
+              <p className={`font-mono text-[10.5px] leading-snug mt-1 ${card.efficient ? 'text-emerald-300' : 'text-zinc-500'}`}>
+                {card.efficient ? '◆ ' : ''}{efficiencyNote}
+              </p>
+            )}
+          </div>
+
+          <div className="relative z-10 mb-5 p-3 rounded-2xl border border-cyan-400/20 bg-cyan-500/[0.06]">
+            <div className="font-mono text-[9px] tracking-wider uppercase text-cyan-300/80">Trained on</div>
+            <div className="font-sans text-base font-bold text-white capitalize mt-0.5">{dsLabel}</div>
+            <div className="font-mono text-[10px] text-zinc-300 mt-1 break-all" title={card?.dataset_root}>{card?.dataset_path}</div>
+            <div className="font-mono text-[10px] text-zinc-400 mt-1">
+              {card?.dataset_samples?.toLocaleString() ?? '—'} {unit} · {card?.num_classes ?? '—'} classes
+              {splits ? ` · split ${splits.train}/${splits.valid}/${splits.test}` : ''}
+            </div>
+            <div className="flex flex-wrap gap-2 mt-2.5">
+              {onUseDataset && (
+                <button
+                  type="button"
+                  disabled={!card?.dataset_available || mounting}
+                  title={card?.dataset_available ? 'Mount this dataset in the workspace' : 'This folder is no longer on disk'}
+                  onClick={async () => { setMounting(true); try { await onUseDataset(card); } finally { setMounting(false); } }}
+                  className="px-2.5 py-1 rounded-lg font-mono text-[10px] font-semibold bg-cyan-400/15 text-cyan-200 border border-cyan-400/40 hover:bg-cyan-400/25 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  {mounting ? 'Mounting…' : card?.dataset_available ? 'Use this dataset' : 'Dataset missing'}
+                </button>
+              )}
+              {card?.bundle_id && (
+                <a
+                  href={`/api/download/model-bundle?bundle_id=${encodeURIComponent(card.bundle_id)}`}
+                  download
+                  className="px-2.5 py-1 rounded-lg font-mono text-[10px] font-semibold bg-white/[0.06] text-zinc-200 border border-white/15 hover:bg-white/[0.12]"
+                >
+                  Download model
+                </a>
+              )}
             </div>
           </div>
 
@@ -133,22 +199,18 @@ export default function HolographicSpecimenCard({
           <div className="relative z-10 p-3 rounded-2xl bg-black/40 border border-white/[0.06] mb-5 font-mono text-[10px] space-y-1 text-zinc-400">
             <div className="flex justify-between">
               <span className="text-zinc-500 uppercase">TOPOLOGY:</span>
-              <span className="text-zinc-300 font-semibold">{config?.family === 'pretrained' ? `${config.backbone} · fine-tunes ${config.finetune} · ${config.input_size}px` : `${config?.num_layers || 3} layers · ${config?.activation || 'GELU'} · BatchNorm ${config?.batch_norm === false ? 'off' : 'on'}`}</span>
+              <span className="text-zinc-300 font-semibold text-right">{config?.family === 'pretrained' ? `${config.backbone} · fine-tunes ${config.finetune} · ${config.input_size}px` : `${config?.num_layers ?? '—'} layers · ${config?.block_type || 'plain'} · ${config?.activation || '—'}`}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-zinc-500 uppercase">CHANNELS:</span>
-              <span className="text-cyan-400 font-semibold">{JSON.stringify(config?.filters || [32, 64, 128])}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-zinc-500 uppercase">DATASET:</span>
-              <span className="text-zinc-300 truncate max-w-[140px]">{datasetName}</span>
+              <span className="text-cyan-400 font-semibold">{config?.filters ? JSON.stringify(config.filters) : '—'}</span>
             </div>
           </div>
 
           {/* Footer Receipt */}
           <div className="relative z-10 flex items-center justify-between text-[9px] font-mono text-zinc-500 border-t border-white/[0.06] pt-3">
-            <span>SEALED TEST SPLIT</span>
-            <span className="text-emerald-400/90 font-semibold">ZERO RESNET WEIGHTS</span>
+            <span>SEALED TEST SPLIT · N={card?.test_samples ?? '—'}</span>
+            <span className="text-emerald-400/90 font-semibold">{card?.pretrained ? 'PRETRAINED BACKBONE' : 'TRAINED FROM SCRATCH'}</span>
           </div>
         </div>
       </div>

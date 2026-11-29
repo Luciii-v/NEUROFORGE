@@ -72,6 +72,7 @@ export default function App() {
   const [status, setStatus] = useState(null);
   const [historyPayload, setHistoryPayload] = useState(null);
   const [comparison, setComparison] = useState(null);
+  const [modelCards, setModelCards] = useState({ cards: [], tier_rule: '' });
   const [mutating, setMutating] = useState(false);
   const [isInferring, setIsInferring] = useState(false);
   const [speech, setSpeech] = useState(
@@ -87,11 +88,13 @@ export default function App() {
 
   const refreshWorkspace = async () => {
     try {
-      const [statusRes, historyRes, comparisonRes] = await Promise.all([
+      const [statusRes, historyRes, comparisonRes, cardsRes] = await Promise.all([
         fetch('/api/status'),
         fetch('/api/history'),
         fetch('/api/comparison'),
+        fetch('/api/neuroforge-models'),
       ]);
+      if (cardsRes.ok) setModelCards(await cardsRes.json());
       if (statusRes.ok) setStatus(await statusRes.json());
       if (historyRes.ok) setHistoryPayload(await historyRes.json());
       if (comparisonRes.ok) setComparison(await comparisonRes.json());
@@ -288,6 +291,24 @@ export default function App() {
     socket.onerror = () => setMutating(false);
   };
 
+  // Mount the dataset a model card was trained on, so the user can search or test on it.
+  const mountCardDataset = async (card) => {
+    try {
+      const res = await fetch('/api/dataset/load', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: card.dataset_root }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Could not mount the dataset');
+      setSpeech(`Mounted ${card.dataset}: ${data.metadata.num_classes} classes, ${data.metadata.num_samples} samples.`);
+      await refreshWorkspace();
+      navigate('loop');
+    } catch (err) {
+      alert(`Could not mount ${card.dataset}: ${err.message}`);
+    }
+  };
+
   const handleLoadDatasetPath = async () => {
     if (!customPath.trim()) return;
     setPathLoading(true);
@@ -362,6 +383,7 @@ export default function App() {
   // The specimen shows the model that is actually serving predictions, unless the
   // user is previewing a generation from the trajectory (clearly badged as untrained).
   const servingConfig = checkpoint.config || null;
+  const servingCard = modelCards.cards.find((card) => card.serving) || null;
   const servingGeneration = Number((metadata.candidate_id || metadata.best_candidate_id || '').match(/G(\d+)/)?.[1]) || null;
   const lastGeneration = history.reduce((max, item) => Math.max(max, Number(item.generation) || 0), 0);
   const previewRecord = previewGen ? history.filter((item) => Number(item.generation) === Number(previewGen))
@@ -663,15 +685,17 @@ print(labels[int(probs.argmax())], f"{float(probs.max()):.1%}")
         )}
 
         {view === 'ship' && (
-          <section id="ship" className="nf-ship-section nf-physics-surface nf-page" data-scroll-reveal="ship">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-              <div className="lg:col-span-7">
+          <section id="ship" className="nf-ship-section nf-physics-surface nf-page nf-ship-gallery">
+            <div className="nf-ship-head">
+              <div>
                 <p className="nf-kicker">04 / The handoff</p>
                 <h2>When the experiment<br /><em>earns a place in the world.</em></h2>
+              </div>
+              <div className="nf-ship-head-aside">
                 <p className="nf-chapter-copy">
-                  Keep the weights, the blueprint and the receipt together: one bundle with the config, labels, preprocessing, split and lineage.
+                  One card per dataset NEUROFORGE has trained on: its best model there, chosen on validation, ranked on the sealed test split against every baseline trained on the same data.
                 </p>
-                <div className="nf-ship-actions mt-6">
+                <div className="nf-ship-actions">
                   <button className="nf-primary-button nf-primary-button-dark nf-magnetic" onClick={() => setShowExportDrawer(true)}>
                     <Download size={15} /> Open export bench
                   </button>
@@ -680,21 +704,20 @@ print(labels[int(probs.argmax())], f"{float(probs.max()):.1%}")
                   </button>
                 </div>
               </div>
-
-              <div className="lg:col-span-5 flex justify-center">
-                <HolographicSpecimenCard
-                  modelName={checkpoint?.metadata?.run_id ? `NEURO-TITAN // ${checkpoint.metadata.run_id}` : 'NEURO-TITAN // G5-CHAMPION'}
-                  accuracy={metrics.accuracy ? metrics.accuracy.toFixed(1) : bestAcc}
-                  f1={metrics.f1 ? metrics.f1.toFixed(1) : '—'}
-                  latency={metrics.inference_latency_per_sample_seconds ? (metrics.inference_latency_per_sample_seconds * 1000).toFixed(2) : '—'}
-                  paramCount={paramCount}
-                  datasetName={datasetLabel}
-                  numClasses={dataset.num_classes || 5}
-                  generation={selectedGen}
-                  config={selectedConfig}
-                />
-              </div>
             </div>
+
+            {modelCards.cards.length ? (
+              <>
+                <div className={`nf-card-grid nf-card-grid-${Math.min(modelCards.cards.length, 3)}`}>
+                  {modelCards.cards.map((card) => (
+                    <HolographicSpecimenCard key={card.bundle_id} card={card} tierRule={modelCards.tier_rule} onUseDataset={mountCardDataset} />
+                  ))}
+                </div>
+                <p className="nf-tier-rule">Rank letters · {modelCards.tier_rule}</p>
+              </>
+            ) : (
+              <p className="nf-card-empty">No NEUROFORGE model has finished training yet. Run a search and train its winner on the Evolve page; its card appears here.</p>
+            )}
           </section>
         )}
       </main>
@@ -725,17 +748,7 @@ print(labels[int(probs.argmax())], f"{float(probs.max()):.1%}")
             <div>
               <div className="nf-drawer-heading"><div><p className="nf-kicker">Chamber 03</p><h3>Ship the evidence</h3></div><button className="nf-close" onClick={() => setShowExportDrawer(false)}><X size={18} /></button></div>
               <div className="flex justify-center mb-6">
-                <HolographicSpecimenCard
-                  modelName={checkpoint?.metadata?.run_id ? `NEURO-TITAN // ${checkpoint.metadata.run_id}` : 'NEURO-TITAN // G5-CHAMPION'}
-                  accuracy={metrics.accuracy ? metrics.accuracy.toFixed(1) : bestAcc}
-                  f1={metrics.f1 ? metrics.f1.toFixed(1) : '—'}
-                  latency={metrics.inference_latency_per_sample_seconds ? (metrics.inference_latency_per_sample_seconds * 1000).toFixed(2) : '—'}
-                  paramCount={paramCount}
-                  datasetName={datasetLabel}
-                  numClasses={dataset.num_classes || 5}
-                  generation={selectedGen}
-                  config={selectedConfig}
-                />
+                {servingCard ? <HolographicSpecimenCard card={servingCard} tierRule={modelCards.tier_rule} /> : null}
               </div>
               <div className="nf-export-grid">
                 <a href="/api/download/weights" download><Download size={18} /><strong>Weights</strong><span>best_model_weights.pth</span></a>
