@@ -59,7 +59,7 @@ python scripts/run_benchmark.py "datasets/crop pest dataset" --epochs 40 --basel
 What this shows:
 
 - **The search finds better designs on validation** (41.6% vs 9.3% proxy F1 for the manual CNN), but with 207 training images that advantage doesn't carry over to the test split. Networks trained from scratch can't learn general visual features from this little data.
-- **Pretrained backbones win by a wide margin.** Earlier runs fed them 64px images with the wrong normalisation, which is why they once scored around 60%.
+- **Pretrained backbones win by a wide margin.** (These baselines were trained before the frozen-BatchNorm fix described under Oxford-IIIT Pet below, so they are, if anything, understated.) Earlier runs fed them 64px images with the wrong normalisation, which is why they once scored around 60%.
 - **The test split has 44 images**, so one image moves accuracy by 2.3 points. Small gaps between models are noise.
 - The previous crop-pest figure (37.7%) came from a checkpoint chosen on its own test split, so it was optimistic. The earlier fruits result (about 85%) was not affected: that Roboflow export ships separate valid and test folders.
 
@@ -67,34 +67,37 @@ Next steps for the search itself are in the roadmap below: a larger dataset (Oxf
 
 ## Results: Oxford-IIIT Pet
 
-37 cat and dog breeds, 7,390 images (5,172 / 1,109 / 1,109), seed 42. Chance is 2.7%; one test image moves accuracy by 0.09 points. Prepare and reproduce with:
+37 cat and dog breeds, 7,390 images split 70/15/15 (5,172 / 1,109 / 1,109). Chance is 2.7%; one test image moves accuracy by 0.09 points. Two seeds, each with its own split. Prepare and reproduce with:
 
 ```bash
 python scripts/prepare_oxford_pets.py images.tar.gz datasets/oxford-pets   # from robots.ox.ac.uk/~vgg/data/pets
 python scripts/run_benchmark.py datasets/oxford-pets --search-space hybrid --generations 4 --population 8 \
-  --proxy-epochs 2 --promote-top-k 2 --epochs 15 --baseline-epochs 25 \
+  --proxy-epochs 2 --promote-top-k 2 --epochs 15 --baseline-epochs 25 --seed 42 \
   --baselines manual_cnn efficientnet_b0 resnet18 mobilenet_v3 shufflenet_v2
 ```
 
-| Model | Starts from | Weights | Valid F1 | Test accuracy | Test macro F1 |
-| --- | --- | ---: | ---: | ---: | ---: |
-| **NEUROFORGE pick, hybrid search** (EfficientNet-B0, fine-tuned end to end, 224 px, lr 3e-3, label smoothing 0.1) | ImageNet | 4,054,945 | 95.5 | **94.4** | **94.4** |
-| ResNet-18 (frozen backbone, head retrained) | ImageNet | 11,195,493 | 90.9 | 90.8 | 90.8 |
-| EfficientNet-B0 (frozen backbone, head retrained) | ImageNet | 4,054,945 | 89.6 | 88.6 | 88.6 |
-| MobileNet-V3 Small (frozen backbone) | ImageNet | 1,555,781 | 83.9 | 85.5 | 85.5 |
-| ShuffleNet-V2 0.5× (frozen backbone) | ImageNet | 379,717 | 72.8 | 74.9 | 74.3 |
-| NEUROFORGE pick, scratch-only search (4-layer GELU CNN, 64 px) | random | 220,453 | 50.9 | 49.9 | 49.9 |
-| Manual 2-layer CNN | random | 21,989 | 8.6 | 10.1 | 8.3 |
+Test accuracy (test macro F1 is within 0.4 points of it for every row):
 
-The hybrid search ran 4 generations × 8 candidates × 2 proxy epochs (32 unique evaluations, 3 reused) plus a 4-epoch promotion round, then a 15-epoch final training (best epoch 12). About 66 minutes on an Apple M5. The scratch-only row is the earlier 5 × 8 × 3 search with a 40-epoch final training.
+| Model | Starts from | Weights | Seed 42 | Seed 7 |
+| --- | --- | ---: | ---: | ---: |
+| **NEUROFORGE pick, hybrid search** | ImageNet | 4,054,945 | **94.4** | **95.0** |
+| EfficientNet-B0 (frozen backbone, head retrained) | ImageNet | 4,054,945 | **94.5** | 94.8 |
+| ResNet-18 (frozen backbone) | ImageNet | 11,195,493 | 91.6 | 92.2 |
+| MobileNet-V3 Small (frozen backbone) | ImageNet | 1,555,781 | 89.2 | — |
+| ShuffleNet-V2 0.5× (frozen backbone) | ImageNet | 379,717 | 79.1 | — |
+| NEUROFORGE pick, scratch-only search (4-layer GELU CNN, 64 px) | random | 220,453 | 49.9 | — |
+| Manual 2-layer CNN | random | 21,989 | 10.1 | 10.1 |
+
+Both searches picked EfficientNet-B0 from ImageNet: fine-tuned end to end at lr 3e-3 with seed 42, last stage + head at lr 1e-3 with seed 7, both at 224 px with label smoothing 0.1. Each search took about 45–65 minutes on an Apple M5.
 
 What this shows:
 
-- **Same size, higher score.** The pick and the EfficientNet-B0 baseline are the same network with exactly the same 4,054,945 weights. The baseline scores 88.6%; NEUROFORGE's evolved training recipe scores 94.4% (+5.8 points). It also beats the ResNet-18 baseline (90.8%), which is 2.8× larger.
-- **The gap to the baselines was pretraining, not size.** ShuffleNet-V2 has 380k weights and scores 74.9%. The scratch-only pick has 220k and scores 49.9%. Once NEUROFORGE may start from ImageNet weights too, it competes on equal terms.
-- **The search abandoned scratch CNNs quickly.** At a 2-epoch proxy, scratch candidates scored about 6% against 87–94% for pretrained ones. Best validation accuracy per backbone in the search: EfficientNet-B0 94.4%, ResNet-18 91.9%, MobileNet-V3 88.1%. Fine-tuning more of the network helped on this dataset.
-- **Test came in 1.2 points below validation** (94.4 vs 95.6), as expected when validation drives every choice and test is measured once.
-- Single seed and one dataset. Repeated seeds, a matched random-search baseline, and the fruits and crop-pest datasets are next before claiming this holds generally.
+- **The search matches the best standard baseline; it doesn't beat it.** Across two seeds the pick averages 94.7% and the frozen EfficientNet-B0 baseline 94.65%. The gaps (−0.1 and +0.2 points) are one or two test images, so this is a tie.
+- **It finds that model on its own.** From a mixed population of scratch CNNs and three pretrained backbones it converged on the strongest one both times, and beat ResNet-18 (2.8× larger) by 2.8 points on average.
+- **Validation was a reliable guide.** Validation and test agreed within 1.2 points for the pick on both seeds.
+- **Pretraining is what matters on this data.** The scratch-only pick (220k weights) reached 49.9%; ShuffleNet-V2 with only 380k weights but ImageNet features reached 79.1%. At a 2-epoch proxy, scratch candidates scored about 6% against 87–94% for pretrained ones.
+
+**Correction (30 Nov 2026).** An earlier version of this section claimed the pick beat the equal-size EfficientNet-B0 baseline by 5.8 points (94.4% vs 88.6%). Those baselines were trained before commit `f0ca56f`, which stopped frozen backbones from updating their BatchNorm statistics during training. That bug handicapped every frozen baseline. Retrained with the fix on the same seed, split and settings, EfficientNet-B0 scores 94.5%, and the other baselines rose by 0.8–4.2 points. The old bundles are kept under `runs/20261117T18*`.
 
 ## What the search explores
 

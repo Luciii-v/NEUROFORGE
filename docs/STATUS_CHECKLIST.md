@@ -4,10 +4,21 @@ This checklist compares the four planning PDFs (Ultimate System Plan, Builders' 
 
 > The PDFs are out of date. They quote the 4 Nov fruits run (74.19% proxy and ResNet-18 at 70.79%). Since then the evaluation was rebuilt, and the current numbers are the Oxford-IIIT Pet results below. The architecture HTML still shows the old Streamlit app, which has been replaced by the React + FastAPI studio.
 
-## Current scoreboard (Oxford-IIIT Pet, 37 breeds, 1,109 test images)
+## Current scoreboard (Oxford-IIIT Pet, 37 breeds, 1,109 test images, seed 42 / seed 7)
 
 | Model | How it learns | Trainable params | Test accuracy |
 | --- | --- | ---: | ---: |
+| **NEUROFORGE pick (hybrid search)** | EfficientNet-B0 from ImageNet; recipe chosen by the search | 4,054,945 / 1,176,789 | **94.4% / 95.0%** |
+| EfficientNet-B0 | ImageNet-pretrained, backbone frozen, head retrained, 224 px | 47,397 | 94.5% / 94.8% |
+| ResNet-18 | same | 18,981 | 91.6% / 92.2% |
+| MobileNet-V3 Small | same | 37,925 | 89.2% |
+| ShuffleNet-V2 0.5× | same | 37,925 | 79.1% |
+| NEUROFORGE pick (old scratch-only search) | from scratch, 4-layer CNN, 64 px | 220,453 | 49.9% |
+| Manual 2-layer CNN | from scratch, 64 px | — | 10.1% |
+
+Baselines retrained 29 Nov with the frozen-BatchNorm fix; the earlier 88.6% EfficientNet-B0 figure was depressed by that bug.
+
+--- | --- | ---: | ---: |
 | **NEUROFORGE pick (hybrid search, 23 Nov)** | EfficientNet-B0 from ImageNet, fine-tuned end to end; recipe chosen by the search | 4,054,945 | **94.4%** |
 | ResNet-18 | ImageNet-pretrained, backbone frozen, head retrained, 224 px | 18,981 | 90.8% |
 | EfficientNet-B0 | same | 47,397 | 88.6% |
@@ -63,7 +74,8 @@ This checklist compares the four planning PDFs (Ultimate System Plan, Builders' 
 - [x] Size penalty made logarithmic so large accurate models can win
 - [x] "Champion" label fixed: the lane is "NEUROFORGE pick" and the trophy goes to the most accurate model
 - [x] Same-size showdown: a "Same size" filter (within 3× of the pick's weights), an equal-size callout, and pretrained/scratch tags on every lane
-- [x] Oxford Pets with the hybrid search: 94.4% test (was 49.9%), above every baseline; equal-size EfficientNet-B0 baseline 88.6%
+- [x] Oxford Pets with the hybrid search: 94.4% / 95.0% test over two seeds (was 49.9%); ties the frozen EfficientNet-B0 baseline (94.5% / 94.8%) once that baseline is trained with the BatchNorm fix
+- [ ] Make the search beat its best baseline, not just match it: longer final training, ensembles, or recipe genes (weight decay, mixup)
 - [ ] Repeat on fruits and crop pest to show it holds beyond one dataset (`--no-promote` keeps those runs out of the studio)
 - [ ] Larger from-scratch search space: wider filters (256+), deeper networks, 160–224 px
 
