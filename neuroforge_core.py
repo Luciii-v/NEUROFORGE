@@ -349,6 +349,8 @@ def preprocessing_descriptor(config=None, dataset_dir=None, transfer=False):
             "n_fft": audio_pipeline.N_FFT,
             "n_mels": audio_pipeline.N_MELS,
             "features": "log-mel, per-clip normalised",
+            **({"backbone_input": f"spectrogram resized to {input_size_for(config) if is_pretrained_config(config) else TRANSFER_INPUT_SIZE}px square, copied to 3 channels"}
+               if transfer or is_pretrained_config(config) else {}),
         }
     if transfer or is_pretrained_config(config):
         size = input_size_for(config) if is_pretrained_config(config) else TRANSFER_INPUT_SIZE
@@ -898,17 +900,41 @@ def _checkpoint_frequency_bins(config, state_dict):
     return max(1, state_dict["classifier.weight"].shape[1] // last_filters)
 
 
+class SpectrogramBackbone(nn.Module):
+    """Lets an ImageNet CNN read a log-mel spectrogram.
+
+    The (1, mels, frames) spectrogram is resized to ``input_size`` square and
+    copied into three channels. The clips are already normalised per clip to
+    zero mean and unit variance, which is what ImageNet-normalised inputs look
+    like, so no further scaling is applied. This is the usual way pretrained
+    vision models are transferred to sound classification.
+    """
+
+    def __init__(self, backbone, input_size):
+        super().__init__()
+        self.backbone = backbone
+        self.input_size = int(input_size)
+        if hasattr(backbone, "nf_head_prefix"):
+            self.nf_head_prefix = f"backbone.{backbone.nf_head_prefix}"
+
+    def forward(self, x):
+        x = torch.nn.functional.interpolate(x, size=(self.input_size, self.input_size), mode="bilinear", align_corners=False)
+        return self.backbone(x.expand(-1, 3, -1, -1))
+
+
 def _build_model(config, num_classes, dataset_dir=None, use_transfer_learning=False, transfer_model="resnet18", pretrained=False, state_dict=None):
-    """``state_dict``: pass a checkpoint being loaded so audio models rebuild with its pooling layout."""
+    """``state_dict``: pass a checkpoint being loaded so audio models rebuild with its pooling layout.
+
+    On audio data, pretrained candidates and transfer baselines are wrapped in
+    SpectrogramBackbone; scratch DynamicCNNs read the 1-channel spectrogram directly.
+    """
     modality = _dataset_modality(dataset_dir)
     if is_pretrained_config(config) and not use_transfer_learning:
-        if modality != "image":
-            raise ValueError("Pretrained backbones are available for image datasets only")
-        return _build_pretrained_candidate(config, num_classes, pretrained=pretrained)
+        model = _build_pretrained_candidate(config, num_classes, pretrained=pretrained)
+        return SpectrogramBackbone(model, input_size_for(config)) if modality == "audio" else model
     if use_transfer_learning:
-        if modality != "image":
-            raise ValueError(f"The transfer learning baselines are available for image datasets only")
-        return _build_transfer_model(transfer_model, num_classes, pretrained=pretrained)
+        model = _build_transfer_model(transfer_model, num_classes, pretrained=pretrained)
+        return SpectrogramBackbone(model, TRANSFER_INPUT_SIZE) if modality == "audio" else model
     if modality == "audio":
         frequency_bins = _checkpoint_frequency_bins(config, state_dict) if state_dict is not None else AUDIO_FREQUENCY_BINS
         return DynamicCNN(config, num_classes=num_classes, in_channels=1, frequency_bins=frequency_bins)
@@ -1359,8 +1385,8 @@ def predict_audio_distribution(audio_bytes, config, num_classes, weights_path="b
     # Decode first: an unreadable upload is rejected before any model work.
     feature_tensor = audio_pipeline.audio_sample_from_bytes(audio_bytes)
     state_dict = torch.load(weights_path, map_location=device, weights_only=True)
-    if "classifier.weight" not in state_dict:
-        raise ValueError("The saved checkpoint is not a DynamicCNN audio checkpoint")
+    # Scratch CNNs and pretrained spectrogram backbones both load here; a mismatched
+    # checkpoint fails in load_state_dict with the exact missing/unexpected keys.
     model = _build_model(config, num_classes, dataset_dir=dataset_dir, state_dict=state_dict).to(device)
     model.load_state_dict(state_dict)
     model.eval()

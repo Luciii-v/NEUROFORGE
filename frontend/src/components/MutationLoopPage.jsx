@@ -351,7 +351,7 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, onNav
         generations: Number(search.generations),
         population: Number(search.population),
         proxy_epochs: Number(search.proxyEpochs),
-        search_space: dataset.modality === 'audio' ? 'scratch' : search.space,
+        search_space: search.space,
         large_backbones: Boolean(search.largeBackbones),
         target_accuracy: search.useTarget && search.target !== '' ? Number(search.target) : null,
         time_budget_minutes: search.timeBudget !== '' ? Number(search.timeBudget) : null,
@@ -657,11 +657,11 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, onNav
                 </p>
               </div>
               <div className="nf-loop-space" role="radiogroup" aria-label="Search space">
-                <button type="button" role="radio" aria-checked={search.space === 'hybrid'} className={`nf-loop-space-option ${search.space === 'hybrid' ? 'is-active' : ''}`} disabled={searching || dataset?.modality === 'audio'} onClick={() => setSearch({ ...search, space: 'hybrid' })}>
+                <button type="button" role="radio" aria-checked={search.space === 'hybrid'} className={`nf-loop-space-option ${search.space === 'hybrid' ? 'is-active' : ''}`} disabled={searching} onClick={() => setSearch({ ...search, space: 'hybrid' })}>
                   <strong>Scratch + pretrained backbones</strong>
-                  <span>{dataset?.modality === 'audio' ? 'Image datasets only: audio searches from scratch.' : 'From-scratch CNNs compete with ImageNet-pretrained ResNet, EfficientNet and MobileNet. The search also tunes how much to fine-tune, learning rate, resolution and augmentation. Best for accuracy.'}</span>
+                  <span>{dataset?.modality === 'audio' ? 'From-scratch CNNs compete with ImageNet-pretrained ResNet, EfficientNet and MobileNet, which read each clip\'s log-mel spectrogram as a picture. Usually the strongest option for sound.' : 'From-scratch CNNs compete with ImageNet-pretrained ResNet, EfficientNet and MobileNet. The search also tunes how much to fine-tune, learning rate, resolution and augmentation. Best for accuracy.'}</span>
                 </button>
-                <button type="button" role="radio" aria-checked={search.space === 'scratch' || dataset?.modality === 'audio'} className={`nf-loop-space-option ${search.space === 'scratch' || dataset?.modality === 'audio' ? 'is-active' : ''}`} disabled={searching} onClick={() => setSearch({ ...search, space: 'scratch' })}>
+                <button type="button" role="radio" aria-checked={search.space === 'scratch'} className={`nf-loop-space-option ${search.space === 'scratch' ? 'is-active' : ''}`} disabled={searching} onClick={() => setSearch({ ...search, space: 'scratch' })}>
                   <strong>From scratch only</strong>
                   <span>Only CNNs built from random weights. Shows what evolution finds without outside knowledge; usually far less accurate on small datasets.</span>
                 </button>
@@ -990,7 +990,7 @@ export default function MutationLoopPage({ theme, onToggleTheme, onReturn, onNav
                 <div>
                   <p className="nf-kicker">Industry baselines / transfer learning</p>
                   <h3>Train a baseline on the same split.</h3>
-                  <p>The manual CNN trains from scratch. The pretrained models keep their ImageNet backbone frozen and learn a new classifier head at 224px. Baselines never replace the champion checkpoint.</p>
+                  <p>The manual CNN trains from scratch. The pretrained models keep their ImageNet backbone frozen and learn a new classifier head at 224px{dataset?.modality === 'audio' ? ', reading each clip\'s log-mel spectrogram as an image' : ''}. Baselines never replace the champion checkpoint.</p>
                   {resnetTraining && (
                     <p className="nf-loop-muted" aria-live="polite">
                       {liveBest

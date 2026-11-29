@@ -810,9 +810,7 @@ def run_baseline_training(req: BaselineTrainRequest):
     dataset_dir = _active_dataset_dir()
     if not dataset_dir:
         raise HTTPException(status_code=400, detail=f"No dataset loaded to compare with {spec['name']}.")
-    dataset_metadata = neuroforge_core.get_dataset_metadata(dataset_dir)
-    if spec["transfer"] and dataset_metadata.get("modality") != "image":
-        raise HTTPException(status_code=400, detail=f"{spec['name']} is available for image datasets only.")
+    # Transfer baselines run on audio too, reading log-mel spectrograms through SpectrogramBackbone.
 
     weights_path, metadata_path = _baseline_paths(model_key)
     _begin_job("train", f"Training baseline {spec['name']}")

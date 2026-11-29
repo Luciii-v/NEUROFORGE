@@ -156,11 +156,21 @@ def test_family_switch_is_recorded():
     assert ("scratch", "pretrained") in seen and ("pretrained", "scratch") in seen
 
 
-def test_audio_search_space_stays_scratch():
+def test_audio_hybrid_search_reaches_pretrained_and_scratch_stays_sizeless():
     rng = random.Random(1)
     config = dict(architect.DEFAULT_CONFIG)
+    families = set()
     for _ in range(300):
         config = architect.mutate_config(config, rng=rng, modality="audio", search_space="hybrid")
+        pretrained = neuroforge_core.is_pretrained_config(config)
+        families.add(pretrained)
+        if not pretrained:
+            assert "input_size" not in config  # scratch audio nets read the raw 64-mel spectrogram
+    assert families == {True, False}
+    # A scratch-only audio search never switches family.
+    config = dict(architect.DEFAULT_CONFIG)
+    for _ in range(300):
+        config = architect.mutate_config(config, rng=rng, modality="audio", search_space="scratch")
         assert not neuroforge_core.is_pretrained_config(config)
 
 
@@ -656,3 +666,34 @@ def test_search_rejects_nonsense_targets(sandbox, tiny_dataset):
     for kwargs in ({"target_accuracy": 0}, {"target_accuracy": 120}, {"time_budget_minutes": -5}):
         with pytest.raises(ValueError):
             architect.run_architect_search(generations=1, population_size=2, proxy_epochs=1, dataset_dir=str(tiny_dataset), output_dir=str(sandbox), **kwargs)
+
+
+@pytest.mark.parametrize("backbone", ["resnet18", "efficientnet_b0", "mobilenet_v3_small"])
+def test_pretrained_backbones_read_spectrograms(sound_dataset, backbone):
+    config = neuroforge_core.pretrained_config(backbone, finetune="last", input_size=160)
+    model = neuroforge_core._build_model(config, 3, dataset_dir=str(sound_dataset))
+    assert isinstance(model, neuroforge_core.SpectrogramBackbone) and model.nf_head_prefix.startswith("backbone.")
+    assert model(torch.randn(2, 1, 64, 251)).shape == (2, 3)
+
+
+@pytest.mark.parametrize("transfer_model", ["resnet18", "efficientnet_b0", "mobilenet_v3", "shufflenet_v2"])
+def test_transfer_baselines_build_for_audio(sound_dataset, transfer_model):
+    model = neuroforge_core._build_model(architect.MANUAL_BASELINE_CONFIG, 3, dataset_dir=str(sound_dataset), use_transfer_learning=True, transfer_model=transfer_model)
+    assert model(torch.randn(2, 1, 64, 251)).shape == (2, 3)
+
+
+def test_pretrained_audio_model_trains_and_serves(client, sandbox, sound_dataset):
+    config = neuroforge_core.pretrained_config("resnet18", finetune="full", input_size=160, learning_rate=0.001)
+    architect.train_final_model(
+        config=config, dataset_dir=str(sound_dataset), epochs=2,
+        output_weights_path=str(sandbox / "best_model_weights.pth"),
+        output_metadata_path=str(sandbox / "best_model_metadata.json"),
+        output_config_path=str(sandbox / "best_model_config.json"),
+    )
+    meta = json.loads((sandbox / "best_model_metadata.json").read_text())
+    assert meta["dataset"]["modality"] == "audio" and meta["training_complete"]
+    assert "backbone_input" in meta["preprocessing"]
+    upload = _wav_bytes(_sound("hiss", seconds=2.0), width=3)
+    response = client.post("/api/audio/predict", files={"file": ("clip.wav", upload, "audio/wav")})
+    assert response.status_code == 200, response.text
+    assert response.json()["prediction"] in SOUND_CLASSES

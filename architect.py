@@ -108,7 +108,7 @@ def mutate_config(base_config, rng=None, return_operations=False, modality="imag
     become a pretrained backbone and vice versa, recorded as a ``family`` edit.
     """
     rng = rng or random
-    hybrid = search_space == "hybrid" and modality == "image"
+    hybrid = search_space == "hybrid"
 
     if neuroforge_core.is_pretrained_config(base_config):
         if hybrid and rng.random() < FAMILY_SWITCH_TO_SCRATCH:
@@ -274,8 +274,8 @@ def run_architect_search(
     files (best_model_*) are never touched: a search must not invalidate the
     checkpoint that live inference is serving.
 
-    ``search_space="hybrid"`` lets pretrained backbones compete with scratch
-    CNNs (image data only). After the last generation, the ``promote_top_k``
+    ``search_space="hybrid"`` lets pretrained ImageNet backbones compete with
+    scratch CNNs; on audio they read the log-mel spectrogram as a picture. After the last generation, the ``promote_top_k``
     best distinct designs are re-trained for ``promote_epochs`` (default: twice
     the proxy budget) and the winner is chosen from that promotion round, so a
     fast starter cannot win on a 2-epoch sprint alone.
@@ -310,8 +310,7 @@ def run_architect_search(
 
     dataset_metadata = neuroforge_core.get_dataset_metadata(dataset_dir)
     modality = dataset_metadata.get("modality", "image")
-    if modality != "image":
-        search_space = "scratch"  # pretrained backbones are ImageNet image models
+    # Pretrained backbones join audio searches too: they read the log-mel spectrogram as an image.
     mutation_options = {"modality": modality, "search_space": search_space, "large_backbones": large_backbones}
     split_indices = neuroforge_core.get_dataset_split_metadata(dataset_dir, seed=seed) if dataset_dir else None
     _write_json(os.path.join(run_dir, "split_manifest.json"), split_indices or {"strategy": "cifar10_official_test_plus_5k_valid", "seed": seed})
