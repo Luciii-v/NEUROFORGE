@@ -7,7 +7,7 @@ export function LearningCurve({ curve, bestEpoch, height = 220 }) {
   const [hover, setHover] = useState(null);
   if (!curve?.length) return null;
   const width = 560;
-  const m = { l: 36, r: 64, t: 10, b: 26 };
+  const m = { l: 58, r: 64, t: 10, b: 46 };
   const w = width - m.l - m.r;
   const h = height - m.t - m.b;
   const n = curve.length;
@@ -40,11 +40,14 @@ export function LearningCurve({ curve, bestEpoch, height = 220 }) {
           {[0, 25, 50, 75, 100].map((v) => (
             <g key={v}>
               <line x1={m.l} x2={m.l + w} y1={y(v)} y2={y(v)} stroke="var(--line)" />
-              <text x={m.l - 6} y={y(v) + 4} textAnchor="end" fontSize="11" fill="var(--ink-3)">{v}</text>
+              <text x={m.l - 6} y={y(v) + 4} textAnchor="end" fontSize="11" fill="var(--ink-3)">{v}%</text>
             </g>
           ))}
-          <text x={m.l} y={height - 6} fontSize="11" fill="var(--ink-3)">epoch 1</text>
-          <text x={m.l + w} y={height - 6} fontSize="11" fill="var(--ink-3)" textAnchor="end">{curve[n - 1].epoch}</text>
+          {curve.map((p, i) => (n <= 20 || i % Math.ceil(n / 10) === 0 || i === n - 1) && (
+            <text key={p.epoch} x={x(i)} y={m.t + h + 16} fontSize="10.5" fill="var(--ink-3)" textAnchor="middle">{p.epoch}</text>
+          ))}
+          <text x={m.l + w / 2} y={height - 6} fontSize="11.5" fill="var(--ink-2)" textAnchor="middle">Epoch: one full pass over the training images →</text>
+          <text transform={`translate(14 ${m.t + h / 2}) rotate(-90)`} fontSize="11.5" fill="var(--ink-2)" textAnchor="middle">Score (higher is better) →</text>
           {bestIndex >= 0 && <line x1={x(bestIndex)} x2={x(bestIndex)} y1={m.t} y2={m.t + h} stroke="var(--sodium)" strokeWidth="2" />}
           {series.map((s) => (
             <g key={s.key}>
@@ -86,10 +89,86 @@ export function LearningCurve({ curve, bestEpoch, height = 220 }) {
   );
 }
 
-/** Rows = actual class, columns = predicted. Shading is row-normalised (per-class recall). */
-export function ConfusionMatrix({ matrix, classNames }) {
+const COMPACT_ABOVE = 12;
+
+/** "american_pit_bull_terrier" -> "American pit bull terrier" */
+export const prettyClass = (name) => {
+  const text = String(name ?? '').replace(/_/g, ' ').trim();
+  return text ? text[0].toUpperCase() + text.slice(1) : text;
+};
+
+/** Plain-language facts behind a confusion matrix: totals, per-class accuracy, worst pairs. */
+export function summarizeConfusion(matrix, classNames) {
+  const name = (i) => prettyClass(classNames[i] || `Class ${i}`);
+  const classes = matrix.map((row, i) => {
+    const total = row.reduce((a, b) => a + b, 0);
+    const mistakes = row.map((count, j) => ({ j, label: name(j), count })).filter((m) => m.j !== i && m.count > 0).sort((a, b) => b.count - a.count);
+    return { i, label: name(i), total, correct: row[i] || 0, recall: total ? (row[i] || 0) / total : 0, mistakes };
+  });
+  const total = classes.reduce((a, c) => a + c.total, 0);
+  const correct = classes.reduce((a, c) => a + c.correct, 0);
+  return { classes, total, correct, accuracy: total ? correct / total : 0 };
+}
+
+/** The off-diagonal cells that matter most: where whole chunks of a class go astray. */
+export function confusedPairs(matrix, classNames, limit = 8) {
+  const pairs = [];
+  matrix.forEach((row, i) => {
+    const total = row.reduce((a, b) => a + b, 0) || 1;
+    row.forEach((count, j) => {
+      if (i !== j && count > 0) pairs.push({ i, j, actual: prettyClass(classNames[i] || `Class ${i}`), predicted: prettyClass(classNames[j] || `Class ${j}`), count, total, share: count / total });
+    });
+  });
+  return pairs.sort((a, b) => b.count - a.count || b.share - a.share).slice(0, limit);
+}
+
+const heat = (share) => `color-mix(in srgb, var(--heat-hi) ${Math.round(share * 85)}%, var(--heat-lo))`;
+
+/** Rows = actual class, columns = predicted. Shading is row-normalised (per-class recall).
+ *  Up to 12 classes it is a numbered table; beyond that a dense grid that reports what is
+ *  hovered or selected through ``onFocusRow`` / ``onFocusCell`` so a panel can explain it. */
+export function ConfusionMatrix({ matrix, classNames, activeRow = null, activeCell = null, onFocusRow, onFocusCell }) {
   if (!matrix?.length) return null;
-  const short = (name) => (name.length > 14 ? `${name.slice(0, 13)}…` : name);
+  const short = (name) => (name.length > 16 ? `${name.slice(0, 15)}…` : name);
+  if (matrix.length > COMPACT_ABOVE) {
+    const n = matrix.length;
+    return (
+      <div className="confusion-axes" style={{ '--n': n }}>
+      <p className="cd-x-title">Predicted class: what the model said →</p>
+      <p className="cd-y-title">True class: what the image really is</p>
+      <div className="confusion-dense" onMouseLeave={() => onFocusCell?.(null)}>
+        <div className="cd-row cd-head" aria-hidden="true">
+          <span />
+          {classNames.map((name, j) => (
+            <span key={j} className={`cd-col ${activeCell?.j === j ? 'is-active' : ''}`} title={prettyClass(name)}>{short(prettyClass(name))}</span>
+          ))}
+        </div>
+        {matrix.map((row, i) => {
+          const total = row.reduce((a, b) => a + b, 0) || 1;
+          const label = prettyClass(classNames[i] || `Class ${i}`);
+          return (
+            <div className={`cd-row ${activeRow === i ? 'is-active' : ''}`} key={i}>
+              <button type="button" className="cd-label" title={label} aria-pressed={activeRow === i}
+                onClick={() => onFocusRow?.(activeRow === i ? null : i)}>{short(label)}</button>
+              {row.map((count, j) => {
+                const share = count / total;
+                const isActive = activeCell && activeCell.i === i && activeCell.j === j;
+                return (
+                  <span key={j}
+                    className={`cd-cell ${i === j ? 'is-diag' : ''} ${i !== j && count ? 'is-miss' : ''} ${isActive ? 'is-focus' : ''}`}
+                    title={`${label} photos predicted as ${prettyClass(classNames[j])}: ${count} of ${total}`}
+                    onMouseEnter={() => onFocusCell?.({ i, j })}
+                    onClick={() => onFocusRow?.(i)}
+                    style={{ background: heat(share) }} />
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
+      </div>
+    );
+  }
   return (
     <div style={{ overflowX: 'auto' }}>
       <table className="confusion">
@@ -112,7 +191,7 @@ export function ConfusionMatrix({ matrix, classNames }) {
                     <td key={j}
                       title={`${classNames[i]} predicted as ${classNames[j]}: ${count} of ${total} (${Math.round(share * 100)}%)`}
                       style={{
-                        background: `color-mix(in srgb, var(--heat-hi) ${Math.round(share * 85)}%, var(--heat-lo))`,
+                        background: heat(share),
                         color: share > 0.5 ? 'var(--panel)' : 'var(--ink)',
                         outline: i === j ? '1.5px solid var(--line-strong)' : undefined,
                       }}>

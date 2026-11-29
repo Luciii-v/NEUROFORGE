@@ -27,6 +27,29 @@ import {
   Award
 } from 'lucide-react';
 
+// Each job in the studio is its own page. The URL carries the page (?view=…) so
+// links, refresh and the back button all work; switching never reloads the app.
+const VIEWS = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'loop', label: 'Evolve' },
+  { id: 'compare', label: 'Compare' },
+  { id: 'test', label: 'Test' },
+  { id: 'ship', label: 'Ship' },
+];
+const VIEW_IDS = new Set(VIEWS.map((item) => item.id));
+// Anchors from the old single-page layout still land on the right page.
+const LEGACY_HASHES = { evolution: 'loop', coliseum: 'compare', crucible: 'test', ship: 'ship' };
+
+function readViewFromLocation() {
+  const param = new URLSearchParams(window.location.search).get('view');
+  if (param && VIEW_IDS.has(param)) return param;
+  return LEGACY_HASHES[window.location.hash.slice(1)] || 'overview';
+}
+
+function viewHref(id) {
+  return id === 'overview' ? '/' : `/?view=${id}`;
+}
+
 export default function App() {
   // The title sequence is intentionally part of every fresh page load.
   const [showOpening, setShowOpening] = useState(true);
@@ -42,7 +65,8 @@ export default function App() {
   });
   const [soundEnabled, setSoundEnabled] = useState(!soundEngine.isMuted);
   const [lastInference, setLastInference] = useState(null);
-  const isMutationLoop = new URLSearchParams(window.location.search).get('view') === 'loop';
+  const [view, setView] = useState(readViewFromLocation);
+  const isMutationLoop = view === 'loop';
   const [selectedGen, setSelectedGen] = useState(null);
   const [previewGen, setPreviewGen] = useState(null); // null = show the serving model
   const [status, setStatus] = useState(null);
@@ -94,6 +118,26 @@ export default function App() {
     return () => clearInterval(interval);
   }, []);
 
+  const navigate = useCallback((id) => {
+    if (!VIEW_IDS.has(id)) return;
+    soundEngine.tick(1200, 0.01);
+    if (`${window.location.pathname}${window.location.search}` !== viewHref(id) || window.location.hash) {
+      window.history.pushState({ view: id }, '', viewHref(id));
+    }
+    setView(id);
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => setView(readViewFromLocation());
+    window.addEventListener('popstate', onPop);
+    // Rewrite an old #anchor link into its page URL so refresh keeps the page.
+    if (window.location.hash && LEGACY_HASHES[window.location.hash.slice(1)]) {
+      window.history.replaceState({ view: readViewFromLocation() }, '', viewHref(readViewFromLocation()));
+    }
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
   useEffect(() => {
     const revealNodes = document.querySelectorAll('[data-scroll-reveal], .nf-scroll-reveal');
     const revealObserver = new IntersectionObserver((entries) => {
@@ -129,7 +173,7 @@ export default function App() {
       window.removeEventListener('scroll', updateScrollState);
       window.removeEventListener('resize', updateScrollState);
     };
-  }, [isMutationLoop]);
+  }, [view]);
 
   useEffect(() => {
     const magneticNodes = [...document.querySelectorAll('.nf-magnetic')];
@@ -205,7 +249,7 @@ export default function App() {
         node.removeEventListener('pointerleave', leave);
       });
     };
-  }, [isMutationLoop, scrollReady]);
+  }, [view, scrollReady]);
 
   const handleStartMutation = async () => {
     if (mutating) return;
@@ -326,8 +370,6 @@ export default function App() {
   const specimenConfig = previewRecord?.config || servingConfig;
   const selectedConfig = specimenConfig;
 
-  const jumpTo = (id) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-
   const completeOpening = useCallback(() => {
     setShowOpening(false);
   }, []);
@@ -353,7 +395,7 @@ export default function App() {
   const cfg = checkpoint.config || {};
   const pretrainedPick = cfg.family === 'pretrained';
   const inputSize = cfg.input_size || (pretrainedPick ? 224 : 64);
-  const pyTorchInferenceCode = `# NEUROFORGE pick inference (download the model bundle from the export bench)
+  const pyTorchInferenceCode = `# NEUROFORGE model inference (download the model bundle from the export bench)
 import json, torch
 from PIL import Image
 import torchvision.transforms as T
@@ -374,6 +416,54 @@ probs = model(x).softmax(dim=1)[0]
 print(labels[int(probs.argmax())], f"{float(probs.max()):.1%}")
 `;
 
+  const studioNav = (
+    <header className={`nf-nav ${navScrolled ? 'nf-nav-scrolled' : ''}`}>
+      <a href="/" className="nf-brand" aria-label="NEUROFORGE overview" onClick={(event) => { event.preventDefault(); navigate('overview'); }}>
+        <span className="nf-brand-mark">N</span>
+        <span className="nf-brand-name">NEUROFORGE</span>
+        <span className="nf-brand-note">model evolution studio</span>
+      </a>
+      <nav className="nf-nav-links" aria-label="Studio pages">
+        {VIEWS.map((item) => (
+          <a
+            key={item.id}
+            href={viewHref(item.id)}
+            className={view === item.id ? 'is-active' : ''}
+            aria-current={view === item.id ? 'page' : undefined}
+            onClick={(event) => { event.preventDefault(); navigate(item.id); }}
+          >
+            {item.label}
+          </a>
+        ))}
+      </nav>
+      <div className="nf-nav-actions">
+        <span className="nf-status-dot" />
+        <span>{String(status?.device || 'MPS').toUpperCase()}</span>
+        <button
+          className="nf-sound-toggle"
+          onClick={toggleSound}
+          aria-label={`Switch interface sounds ${soundEnabled ? 'off' : 'on'}`}
+          title={soundEnabled ? 'Interface sounds on' : 'Interface sounds muted'}
+        >
+          {soundEnabled ? (
+            <div className="nf-audio-bars" aria-hidden="true">
+              <span className="bar bar-1" />
+              <span className="bar bar-2" />
+              <span className="bar bar-3" />
+            </div>
+          ) : (
+            <VolumeX size={14} />
+          )}
+          <span>{soundEnabled ? 'Sound' : 'Muted'}</span>
+        </button>
+        <button className="nf-theme-toggle" onClick={toggleTheme} aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}>
+          {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
+          {theme === 'light' ? 'Dark' : 'Light'}
+        </button>
+      </div>
+    </header>
+  );
+
   if (isMutationLoop) {
     return (
       <>
@@ -384,11 +474,60 @@ print(labels[int(probs.argmax())], f"{float(probs.max()):.1%}")
           scrollReady={scrollReady}
           scrollProgress={scrollProgress}
           navScrolled={navScrolled}
-          onReturn={() => { window.location.href = '/'; }}
+          header={studioNav}
+          onReturn={() => navigate('overview')}
+          onNavigate={navigate}
         />
       </>
     );
   }
+
+  const searchedCount = history.length;
+  const routeCards = [
+    {
+      id: 'loop',
+      step: '01',
+      title: 'Evolve',
+      icon: <Dna size={18} />,
+      fact: searchedCount ? `${searchedCount} designs searched` : 'No search on this dataset yet',
+      note: 'Mount data, breed candidates, train the winner.',
+    },
+    {
+      id: 'compare',
+      step: '02',
+      title: 'Compare',
+      icon: <Swords size={18} />,
+      fact: leader ? `${leader.label} leads · ${leader.metrics.accuracy.toFixed(1)}%` : 'No trained models yet',
+      note: 'Every model scored once on the same sealed test split.',
+    },
+    {
+      id: 'test',
+      step: '03',
+      title: 'Test',
+      icon: <Play size={18} />,
+      fact: checkpoint.ready ? `${dataset.num_classes || '—'} classes · ${latency} per sample` : 'Train a model first',
+      note: 'Drop in a file and watch the prediction happen.',
+    },
+    {
+      id: 'ship',
+      step: '04',
+      title: 'Ship',
+      icon: <Download size={18} />,
+      fact: checkpoint.ready ? `${paramCount} parameters · bundle ready` : 'Nothing to export yet',
+      note: 'Weights, config, labels, splits and lineage in one bundle.',
+    },
+  ];
+
+  const pageIntro = (number, kicker, title, emphasis, copy) => (
+    <div className="nf-chapter-intro nf-scroll-reveal nf-reveal-intro">
+      <span className="nf-chapter-number">{number}</span>
+      <div>
+        <p className="nf-kicker">{kicker}</p>
+        <h2>{title}<br /><em>{emphasis}</em></h2>
+      </div>
+      <p className="nf-chapter-copy">{copy}</p>
+    </div>
+  );
 
   return (
       <div className={`nf-atlas nf-theme-${theme} ${showOpening ? 'nf-is-loading' : 'nf-is-entered'} ${scrollReady ? 'nf-scroll-ready' : ''} min-h-screen selection:bg-[#d5ec42] selection:text-[#111315]`}>
@@ -396,198 +535,168 @@ print(labels[int(probs.argmax())], f"{float(probs.max()):.1%}")
       {showOpening && <CinematicSplash onComplete={completeOpening} />}
       <div className="nf-noise" aria-hidden="true" />
 
-      <header className={`nf-nav ${navScrolled ? 'nf-nav-scrolled' : ''}`}>
-        <a href="#top" className="nf-brand" aria-label="NEUROFORGE home">
-          <span className="nf-brand-mark">N</span>
-          <span className="nf-brand-name">NEUROFORGE</span>
-          <span className="nf-brand-note">model evolution studio</span>
-        </a>
-        <nav className="nf-nav-links" aria-label="Primary navigation">
-          <a href="#evolution">Family tree</a>
-          <a href="#coliseum">Showdown</a>
-          <a href="#crucible">Live specimen</a>
-          <a href="#ship">Ship</a>
-          <a href="/?view=loop">Mutation loop</a>
-        </nav>
-        <div className="nf-nav-actions">
-          <span className="nf-status-dot" />
-          <span>{String(status?.device || 'MPS').toUpperCase()}</span>
-          <button 
-            className="nf-sound-toggle" 
-            onClick={toggleSound} 
-            aria-label={`Switch sound ${soundEnabled ? 'off' : 'on'}`}
-            title={soundEnabled ? "Tactile Audio Active" : "Tactile Audio Muted"}
-          >
-            {soundEnabled ? (
-              <div className="nf-audio-bars" aria-hidden="true">
-                <span className="bar bar-1" />
-                <span className="bar bar-2" />
-                <span className="bar bar-3" />
+      {studioNav}
+
+      <main id="top" className="nf-main" key={view}>
+        {view === 'overview' && (
+          <>
+            <section className="nf-hero nf-section-anchor" data-scroll-reveal="hero">
+              <div className="nf-hero-copy">
+                <div className="nf-kicker"><span className="nf-kicker-line" /> NEUROFORGE / a living search process</div>
+                <h1>Models are<br /><em>forged, not found.</em></h1>
+                <p className="nf-hero-lede">
+                  A model-search instrument that lets architectures evolve in public—then lets you inspect the evidence behind the winner.
+                </p>
+                <div className="nf-hero-actions">
+                  <button className="nf-primary-button nf-magnetic" onClick={() => navigate('loop')}>
+                    <Play size={15} fill="currentColor" /> Enter the mutation loop
+                  </button>
+                  <button className="nf-text-button nf-magnetic" onClick={() => setShowDatasetDrawer(true)}>
+                    Mount a dataset <ArrowUpRight size={15} />
+                  </button>
+                </div>
+                <div className="nf-hero-footnote">
+                  <span>Build / mutate / ship</span>
+                  <span>Run {metadata.run_id || '—'}</span>
+                  <span>{dataset.num_samples || '—'} samples · {dataset.num_classes || '—'} classes</span>
+                </div>
               </div>
-            ) : (
-              <VolumeX size={14} />
+
+              <div className="nf-hero-specimen nf-physics-surface">
+                <NeuralCoreCanvas
+                  generation={previewGen || servingGeneration || lastGeneration || 1}
+                  accuracy={bestAcc}
+                  mutating={mutating}
+                  isInferring={isInferring}
+                  activeConfig={specimenConfig}
+                  numClasses={metadata.num_classes || dataset.num_classes || 2}
+                  latencyMs={latency}
+                  lastInference={lastInference}
+                  mode={specimenMode}
+                  modelTitle={specimenConfig ? describeModel(specimenConfig) : ''}
+                  datasetLabel={datasetLabel}
+                  device={String(status?.device || 'CPU').toUpperCase()}
+                  onExitPreview={() => setPreviewGen(null)}
+                />
+                <div className="nf-specimen-explainer">
+                  <span>Topology specimen</span>
+                  <p>{specimenMode === 'preview'
+                    ? 'A design from the search, shown for comparison. It has not been trained; the serving model is unchanged.'
+                    : 'This is the model currently answering predictions on the Test page.'}</p>
+                </div>
+              </div>
+            </section>
+
+            <section className="nf-metric-ribbon" aria-label="Current run summary" data-scroll-reveal="ribbon">
+              <div className="nf-ribbon-label">What the instrument currently knows</div>
+              <div className="nf-ribbon-stat"><strong>{bestAcc}%</strong><span>test accuracy</span></div>
+              <div className="nf-ribbon-stat"><strong>{metrics.f1 ? `${metrics.f1.toFixed(1)}%` : '—'}</strong><span>macro F1</span></div>
+              <div className="nf-ribbon-stat"><strong>{baselineDelta}</strong><span>validation gain vs manual CNN</span></div>
+              <div className="nf-ribbon-stat"><strong>{latency}</strong><span>per-sample latency</span></div>
+            </section>
+
+            {generationData && generationData.length >= 2 && (
+              <section className="nf-page nf-page-tight" data-scroll-reveal="chapter">
+                {pageIntro('01', 'The family tree', 'Every strong model', 'leaves a trace.', 'Click a generation to preview its best design in the specimen above. Previews are untrained; the serving model never changes.')}
+                <div className="nf-instrument-frame nf-physics-surface nf-scroll-reveal nf-reveal-instrument">
+                  <KineticTrajectoryGraph
+                    generations={generationData}
+                    baselineAccuracy={baseline.accuracy}
+                    currentGen={previewGen || servingGeneration || lastGeneration}
+                    onSelectGen={(g) => {
+                      setSelectedGen(g);
+                      setPreviewGen(g);
+                      setSpeech(`Previewing generation ${String(g).padStart(2, '0')}'s best design in the specimen (not trained).`);
+                      document.querySelector('.nf-hero-specimen')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }}
+                  />
+                </div>
+              </section>
             )}
-            <span>{soundEnabled ? 'Audio' : 'Muted'}</span>
-          </button>
-          <button className="nf-theme-toggle" onClick={toggleTheme} aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}>
-            {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
-            {theme === 'light' ? 'Dark' : 'Light'}
-          </button>
-        </div>
-      </header>
 
-      <main id="top" className="nf-main">
-         <section className="nf-hero nf-section-anchor" data-scroll-reveal="hero">
-          <div className="nf-hero-copy">
-            <div className="nf-kicker"><span className="nf-kicker-line" /> NEUROFORGE / a living search process</div>
-            <h1>Models are<br /><em>forged, not found.</em></h1>
-            <p className="nf-hero-lede">
-              A model-search instrument that lets architectures evolve in public—then lets you inspect the evidence behind the winner.
-            </p>
-            <div className="nf-hero-actions">
-               <button className="nf-primary-button nf-magnetic" onClick={() => { window.location.href = '/?view=loop'; }}>
-                <Play size={15} fill="currentColor" /> Enter the mutation loop
-              </button>
-               <button className="nf-text-button nf-magnetic" onClick={() => setShowDatasetDrawer(true)}>
-                Mount a dataset <ArrowUpRight size={15} />
-              </button>
-            </div>
-            <div className="nf-hero-footnote">
-              <span>Build / mutate / ship</span>
-              <span>Run {metadata.run_id || '—'}</span>
-              <span>{dataset.num_samples || '—'} samples · {dataset.num_classes || '—'} classes</span>
-            </div>
-          </div>
+            <section className="nf-route-cards" aria-label="Studio pages">
+              {routeCards.map((card) => (
+                <a
+                  key={card.id}
+                  href={viewHref(card.id)}
+                  className="nf-route-card nf-magnetic"
+                  onClick={(event) => { event.preventDefault(); navigate(card.id); }}
+                >
+                  <span className="nf-route-step">{card.step}</span>
+                  <span className="nf-route-icon">{card.icon}</span>
+                  <strong>{card.title}</strong>
+                  <span className="nf-route-fact">{card.fact}</span>
+                  <small>{card.note}</small>
+                  <ArrowUpRight size={16} className="nf-route-arrow" />
+                </a>
+              ))}
+            </section>
+          </>
+        )}
 
-           <div className="nf-hero-specimen nf-physics-surface">
-            <NeuralCoreCanvas
-              generation={previewGen || servingGeneration || lastGeneration || 1}
-              accuracy={bestAcc}
-              mutating={mutating}
-              isInferring={isInferring}
-              activeConfig={specimenConfig}
-              numClasses={metadata.num_classes || dataset.num_classes || 2}
-              latencyMs={latency}
-              lastInference={lastInference}
-              mode={specimenMode}
-              modelTitle={specimenConfig ? describeModel(specimenConfig) : ''}
-              datasetLabel={datasetLabel}
-              device={String(status?.device || 'CPU').toUpperCase()}
-              onExitPreview={() => setPreviewGen(null)}
-            />
-            <div className="nf-specimen-explainer">
-              <span>Topology specimen</span>
-              <p>{specimenMode === 'preview'
-                ? 'A design from the search, shown for comparison. It has not been trained; the serving model is unchanged.'
-                : 'This is the model currently answering predictions in the live specimen chamber.'}</p>
-            </div>
-          </div>
-        </section>
+        {view === 'compare' && (
+          <section id="coliseum" className="nf-chapter nf-page" data-scroll-reveal="chapter">
+            {pageIntro('02', 'The showdown', 'Same split, same rules,', 'six contenders.', (
+              <>
+                Every model is scored once on the same sealed test split ({metrics.sample_count || '—'} images).
+                {leader && leader.id !== 'dynamic_cnn' && !pickIsPretrained ? ` ${leader.label} leads: pretrained on 1.2M photos, it needs far less data than a CNN evolved from scratch. Run a search with pretrained backbones to let NEUROFORGE pick one.` : ''}
+                {leader && leader.id !== 'dynamic_cnn' && pickIsPretrained ? ` ${leader.label} leads on test; NEUROFORGE chose its pick on validation, so small test gaps are expected.` : ''}
+                {leader && leader.id === 'dynamic_cnn' ? ' NEUROFORGE\'s pick leads: the search chose its backbone and training recipe on validation.' : ''}
+              </>
+            ))}
+            <ModelColiseum models={comparison?.models || []} datasetName={datasetLabel} compact />
+          </section>
+        )}
 
-         <section className="nf-metric-ribbon" aria-label="Current run summary" data-scroll-reveal="ribbon">
-          <div className="nf-ribbon-label">What the instrument currently knows</div>
-          <div className="nf-ribbon-stat"><strong>{bestAcc}%</strong><span>test accuracy</span></div>
-          <div className="nf-ribbon-stat"><strong>{metrics.f1 ? `${metrics.f1.toFixed(1)}%` : '—'}</strong><span>macro F1</span></div>
-          <div className="nf-ribbon-stat"><strong>{baselineDelta}</strong><span>validation gain vs manual CNN</span></div>
-          <div className="nf-ribbon-stat"><strong>{latency}</strong><span>per-sample latency</span></div>
-        </section>
-
-         <section id="evolution" className="nf-chapter nf-section-anchor" data-scroll-reveal="chapter">
-           <div className="nf-chapter-intro nf-scroll-reveal nf-reveal-intro">
-            <span className="nf-chapter-number">01</span>
-            <div>
-              <p className="nf-kicker">The family tree</p>
-              <h2>Every strong model<br /><em>leaves a trace.</em></h2>
-            </div>
-            <p className="nf-chapter-copy">NEUROFORGE does not hide the search behind a spinner. It records parents, mutations, fitness and trade-offs so the architecture can be taught—not merely admired.</p>
-          </div>
-           <div className="nf-instrument-frame nf-physics-surface nf-scroll-reveal nf-reveal-instrument">
-            <KineticTrajectoryGraph
-              generations={generationData}
-              baselineAccuracy={baseline.accuracy}
-              currentGen={previewGen || servingGeneration || lastGeneration}
-              onSelectGen={(g) => {
-                setSelectedGen(g);
-                setPreviewGen(g);
-                setSpeech(`Previewing generation ${String(g).padStart(2, '0')}'s best design in the specimen (not trained).`);
-                document.querySelector('.nf-hero-specimen')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-              }}
-            />
-          </div>
-          <div className="nf-home-more">
-            <a href="/?view=loop#nf-loop-evidence">See all {history.length || ''} designs, the learning curve and the confusion heatmap in the mutation loop <ArrowUpRight size={14} /></a>
-          </div>
-        </section>
-
-        <section id="coliseum" className="nf-chapter nf-section-anchor" data-scroll-reveal="chapter">
-          <div className="nf-chapter-intro nf-scroll-reveal nf-reveal-intro">
-            <span className="nf-chapter-number">02</span>
-            <div>
-              <p className="nf-kicker">The showdown</p>
-              <h2>Same split, same rules,<br /><em>six contenders.</em></h2>
-            </div>
-            <p className="nf-chapter-copy">
-              Every model is scored once on the same sealed test split ({metrics.sample_count || '—'} images).
-              {leader && leader.id !== 'dynamic_cnn' && !pickIsPretrained ? ` ${leader.label} leads: pretrained on 1.2M photos, it needs far less data than a CNN evolved from scratch. Run a search with pretrained backbones to let NEUROFORGE pick one.` : ''}
-              {leader && leader.id !== 'dynamic_cnn' && pickIsPretrained ? ` ${leader.label} leads on test; NEUROFORGE chose its pick on validation, so small test gaps are expected.` : ''}
-              {leader && leader.id === 'dynamic_cnn' ? ' NEUROFORGE\'s pick leads: the search chose its backbone and training recipe on validation.' : ''}
-            </p>
-          </div>
-          <ModelColiseum models={comparison?.models || []} datasetName={datasetLabel} compact />
-        </section>
-
-         <section id="crucible" className="nf-chapter nf-section-anchor" data-scroll-reveal="chapter">
-           <div className="nf-chapter-intro nf-chapter-intro-reverse nf-scroll-reveal nf-reveal-intro">
-            <span className="nf-chapter-number">03</span>
-            <div>
-              <p className="nf-kicker">The live specimen</p>
-              <h2>Give the champion<br /><em>something real to see.</em></h2>
-            </div>
-            <p className="nf-chapter-copy">A one-click sample is a small act of theatre with a serious purpose: observe the forward pass, the class distribution and the latency as they happen.</p>
-          </div>
-           <div className="nf-instrument-frame nf-instrument-frame-warm nf-physics-surface nf-scroll-reveal nf-reveal-instrument">
-            <InteractiveCrucible
-              onSetSpeech={(s) => setSpeech(s)}
-              onInferStart={() => setIsInferring(true)}
-              onInferEnd={() => setIsInferring(false)}
-              onInferResult={(res) => setLastInference(res)}
-            />
-          </div>
-        </section>
-
-         <section id="ship" className="nf-ship-section nf-physics-surface nf-section-anchor" data-scroll-reveal="ship">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-            <div className="lg:col-span-7">
-              <p className="nf-kicker">04 / The handoff</p>
-              <h2>When the experiment<br /><em>earns a place in the world.</em></h2>
-              <p className="nf-chapter-copy">
-                Keep the weights, the blueprint and the receipt together: one bundle with the config, labels, preprocessing, split and lineage.
-              </p>
-              <div className="nf-ship-actions mt-6">
-                <button className="nf-primary-button nf-primary-button-dark nf-magnetic" onClick={() => setShowExportDrawer(true)}>
-                  <Download size={15} /> Open export bench
-                </button>
-                <button className="nf-text-button nf-text-button-dark nf-magnetic" onClick={() => setShowDatasetDrawer(true)}>
-                  Change specimen <FolderOpen size={15} />
-                </button>
-              </div>
-            </div>
-
-            <div className="lg:col-span-5 flex justify-center">
-              <HolographicSpecimenCard
-                modelName={checkpoint?.metadata?.run_id ? `NEURO-TITAN // ${checkpoint.metadata.run_id}` : 'NEURO-TITAN // G5-CHAMPION'}
-                accuracy={metrics.accuracy ? metrics.accuracy.toFixed(1) : bestAcc}
-                f1={metrics.f1 ? metrics.f1.toFixed(1) : '—'}
-                latency={metrics.inference_latency_per_sample_seconds ? (metrics.inference_latency_per_sample_seconds * 1000).toFixed(2) : '—'}
-                paramCount={paramCount}
-                datasetName={datasetLabel}
-                numClasses={dataset.num_classes || 5}
-                generation={selectedGen}
-                config={selectedConfig}
+        {view === 'test' && (
+          <section id="crucible" className="nf-chapter nf-page" data-scroll-reveal="chapter">
+            {pageIntro('03', 'The live specimen', 'Give the champion', 'something real to see.', 'A one-click sample is a small act of theatre with a serious purpose: observe the forward pass, the class distribution and the latency as they happen.')}
+            <div className="nf-instrument-frame nf-instrument-frame-warm nf-physics-surface nf-scroll-reveal nf-reveal-instrument">
+              <InteractiveCrucible
+                onSetSpeech={(s) => setSpeech(s)}
+                onInferStart={() => setIsInferring(true)}
+                onInferEnd={() => setIsInferring(false)}
+                onInferResult={(res) => setLastInference(res)}
               />
             </div>
-          </div>
-        </section>
+          </section>
+        )}
+
+        {view === 'ship' && (
+          <section id="ship" className="nf-ship-section nf-physics-surface nf-page" data-scroll-reveal="ship">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+              <div className="lg:col-span-7">
+                <p className="nf-kicker">04 / The handoff</p>
+                <h2>When the experiment<br /><em>earns a place in the world.</em></h2>
+                <p className="nf-chapter-copy">
+                  Keep the weights, the blueprint and the receipt together: one bundle with the config, labels, preprocessing, split and lineage.
+                </p>
+                <div className="nf-ship-actions mt-6">
+                  <button className="nf-primary-button nf-primary-button-dark nf-magnetic" onClick={() => setShowExportDrawer(true)}>
+                    <Download size={15} /> Open export bench
+                  </button>
+                  <button className="nf-text-button nf-text-button-dark nf-magnetic" onClick={() => setShowDatasetDrawer(true)}>
+                    Change specimen <FolderOpen size={15} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="lg:col-span-5 flex justify-center">
+                <HolographicSpecimenCard
+                  modelName={checkpoint?.metadata?.run_id ? `NEURO-TITAN // ${checkpoint.metadata.run_id}` : 'NEURO-TITAN // G5-CHAMPION'}
+                  accuracy={metrics.accuracy ? metrics.accuracy.toFixed(1) : bestAcc}
+                  f1={metrics.f1 ? metrics.f1.toFixed(1) : '—'}
+                  latency={metrics.inference_latency_per_sample_seconds ? (metrics.inference_latency_per_sample_seconds * 1000).toFixed(2) : '—'}
+                  paramCount={paramCount}
+                  datasetName={datasetLabel}
+                  numClasses={dataset.num_classes || 5}
+                  generation={selectedGen}
+                  config={selectedConfig}
+                />
+              </div>
+            </div>
+          </section>
+        )}
       </main>
 
       {showDatasetDrawer && (

@@ -2252,3 +2252,241 @@ input:focus-visible {
   }
   .nf-hero-copy > .nf-hero-lede { margin-top: 1.6rem; }
 }
+
+/* ---------------------------------------------------------------------------
+   Multi-page studio: one job per page, switched from the top nav.
+   --------------------------------------------------------------------------- */
+
+.nf-nav-links a {
+  position: relative;
+  padding: 0.35rem 0;
+}
+
+.nf-nav-links a.is-active {
+  color: var(--nf-ink);
+}
+
+.nf-nav-links a.is-active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -0.2rem;
+  height: 2px;
+  background: var(--nf-coral);
+}
+
+/* Pages open near the top instead of after a long-scroll gap. */
+.nf-chapter.nf-page {
+  padding-top: clamp(2.5rem, 5vw, 4.5rem);
+  padding-bottom: clamp(3rem, 6vw, 6rem);
+}
+
+.nf-page .nf-chapter-intro {
+  margin-bottom: 2rem;
+}
+
+.nf-page .nf-chapter-intro h2 {
+  font-size: clamp(2.6rem, 4.2vw, 5rem);
+}
+
+.nf-page-tight {
+  max-width: 1500px;
+  margin: 0 auto;
+  padding: clamp(2.5rem, 5vw, 4rem) 4vw 0;
+}
+
+.nf-ship-section.nf-page {
+  margin-top: clamp(2.5rem, 5vw, 4.5rem);
+  margin-bottom: clamp(3rem, 6vw, 6rem);
+}
+
+.nf-ship-section.nf-page h2 {
+  font-size: clamp(2.6rem, 4.2vw, 5rem);
+}
+
+/* Overview: where to go next, each card carrying a live fact. */
+.nf-route-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  max-width: 1500px;
+  margin: clamp(2.5rem, 5vw, 4rem) auto clamp(3rem, 6vw, 6rem);
+  padding: 0 4vw;
+  gap: 1rem;
+}
+
+.nf-route-card {
+  position: relative;
+  display: grid;
+  gap: 0.55rem;
+  align-content: start;
+  min-height: 190px;
+  padding: 1.4rem 1.4rem 1.5rem;
+  border: 1px solid var(--nf-line);
+  background: var(--nf-paper-light);
+  color: var(--nf-ink);
+  text-decoration: none;
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+  transform: translate(var(--nf-magnetic-x, 0), var(--nf-magnetic-y, 0));
+}
+
+.nf-route-card:hover,
+.nf-route-card:focus-visible {
+  border-color: var(--nf-ink);
+  box-shadow: 8px 8px 0 var(--nf-cobalt);
+  outline: none;
+}
+
+.nf-route-step {
+  color: var(--nf-coral);
+  font: 0.72rem 'IBM Plex Mono', monospace;
+}
+
+.nf-route-icon {
+  position: absolute;
+  top: 1.35rem;
+  right: 1.4rem;
+  color: var(--nf-cobalt);
+}
+
+.nf-route-card strong {
+  margin-top: 0.6rem;
+  font-size: 1.7rem;
+  font-weight: 600;
+  letter-spacing: -0.06em;
+}
+
+.nf-route-fact {
+  color: var(--nf-ink);
+  font: 0.8rem/1.4 'IBM Plex Mono', monospace;
+}
+
+.nf-route-card small {
+  color: var(--nf-muted);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.nf-route-arrow {
+  position: absolute;
+  right: 1.4rem;
+  bottom: 1.4rem;
+  color: var(--nf-muted);
+  transition: color 180ms ease, transform 180ms ease;
+}
+
+.nf-route-card:hover .nf-route-arrow {
+  color: var(--nf-coral);
+  transform: translate(2px, -2px);
+}
+
+@media (max-width: 1050px) {
+  .nf-route-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 720px) {
+  .nf-route-cards { grid-template-columns: 1fr; padding: 0 16px; }
+  .nf-route-card { min-height: 0; }
+}
+
+/* The nav is how you move between pages, so it never disappears: below laptop
+   width it drops to its own scrollable row under the brand. */
+@media (max-width: 1050px) {
+  .nf-nav { flex-wrap: wrap; row-gap: 0; }
+  .nf-nav-links {
+    display: flex;
+    order: 3;
+    width: 100%;
+    margin: 0;
+    padding: 0.2rem 0 0.75rem;
+    gap: 1.6rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .nf-nav-links::-webkit-scrollbar { display: none; }
+  .nf-nav-links a { flex: none; font-size: 0.72rem; }
+}
+
+/* Mutation loop: five steps, one visible at a time. */
+.nf-loop-step-rail {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  position: sticky;
+  top: 74px;
+  z-index: 20;
+  background: var(--nf-paper);
+  margin-bottom: 1.5rem;
+}
+
+.nf-loop-step-rail > button {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.35rem 0.7rem;
+  align-content: start;
+  padding: 1.1rem 1.1rem;
+  opacity: 0.5;
+  cursor: pointer;
+  transition: 180ms ease;
+  border: 0;
+  border-right: 1px solid var(--nf-line);
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+}
+
+.nf-loop-step-rail > button:last-child { border-right: 0; }
+.nf-loop-step-rail > button.is-active { opacity: 1; background: rgba(36, 72, 218, 0.08); box-shadow: inset 0 -2px 0 var(--nf-coral); }
+.nf-loop-step-rail > button.is-done:not(.is-active) { opacity: 0.75; }
+.nf-loop-step-rail > button:hover,
+.nf-loop-step-rail > button:focus-visible { opacity: 1; background: rgba(36, 72, 218, 0.1); outline: 0; }
+.nf-loop-step-rail small { grid-column: 2; }
+.nf-loop-step-rail > button.is-done span { color: var(--nf-cobalt); }
+
+.nf-loop-step-solo { margin-top: 1rem; }
+.nf-loop-step-solo .nf-candidate-list { max-height: 560px; }
+
+.nf-loop-train-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: stretch; }
+.nf-loop-train-grid > * { min-width: 0; }
+.nf-loop-train-confusion { margin: 1rem 0 2rem; }
+
+@media (max-width: 1050px) {
+  .nf-loop-step-rail { top: 112px; grid-template-columns: repeat(5, minmax(150px, 1fr)); overflow-x: auto; }
+  .nf-loop-train-grid { grid-template-columns: 1fr; }
+}
+
+/* Mutation loop heading: one compact band so the steps start in the first screen. */
+.nf-loop-main:has(.nf-loop-heading-compact) { padding-top: clamp(1.75rem, 3vw, 2.75rem); }
+.nf-loop-heading.nf-loop-heading-compact {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(18rem, 30rem);
+  align-items: end;
+  gap: 1.5rem 3rem;
+  padding-bottom: 1.6rem;
+}
+.nf-loop-heading-compact .nf-kicker { margin-bottom: 0.9rem; }
+.nf-loop-heading.nf-loop-heading-compact h1 {
+  font-size: clamp(2.4rem, 4.2vw, 4.2rem);
+  line-height: 1;
+  letter-spacing: -0.06em;
+  white-space: nowrap;
+}
+.nf-loop-heading.nf-loop-heading-compact h1 em { letter-spacing: -0.04em; }
+.nf-loop-heading.nf-loop-heading-compact .nf-loop-heading-aside > p {
+  margin: 0;
+  max-width: none;
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+.nf-loop-heading-compact .nf-loop-status {
+  display: inline-grid;
+  min-width: 0;
+  margin-top: 0.9rem;
+  padding: 0.35rem 0 0.35rem 0.8rem;
+  border-left-width: 2px;
+}
+.nf-loop-heading-compact + .nf-loop-step-rail { margin-top: 1.25rem; }
+
+@media (max-width: 900px) {
+  .nf-loop-heading.nf-loop-heading-compact { grid-template-columns: 1fr; gap: 1rem; }
+  .nf-loop-heading.nf-loop-heading-compact h1 { white-space: normal; font-size: clamp(2.2rem, 9vw, 3.2rem); }
+}

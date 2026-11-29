@@ -508,7 +508,7 @@ def get_model_comparison():
     else:
         pick_kind = "evolved DynamicCNN, from scratch"
     rows.append(row_for(
-        "dynamic_cnn", "NEUROFORGE pick", pick_kind, active["metadata"],
+        "dynamic_cnn", "NEUROFORGE", pick_kind, active["metadata"],
         "Design and training recipe selected by the mutation search on validation, then fully trained.", active["ready"],
     ))
     rows[-1]["family"] = "pretrained" if neuroforge_core.is_pretrained_config(active_config) else "scratch"

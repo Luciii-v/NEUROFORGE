@@ -25,7 +25,7 @@ import soundEngine from '../utils/soundEngine';
 
 // Visual identity per contender. Every number comes from /api/comparison.
 const STYLES = {
-  dynamic_cnn: { name: 'NEUROFORGE pick', tag: 'MUTATION SEARCH', badge: 'NEUROFORGE', category: 'edge',
+  dynamic_cnn: { name: 'NEUROFORGE', tag: 'MUTATION SEARCH', badge: 'NEUROFORGE', category: 'edge',
     badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40 shadow-[0_0_12px_rgba(16,185,129,0.3)]',
     gradient: 'from-emerald-400 via-cyan-400 to-lime-300', trackBorder: 'border-emerald-500/40' },
   mobilenet_v3: { name: 'MobileNet-V3 Small', tag: 'GOOGLE EDGE STANDARD', badge: 'MOBILE AI', category: 'edge',
@@ -75,7 +75,7 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
   const notRun = models.filter((row) => row.status !== 'ready' && STYLES[row.id]).map((row) => STYLES[row.id].name);
   const leader = baseModels.reduce((best, m) => (!best || m.accuracy > best.accuracy ? m : best), null);
   const pick = baseModels.find((m) => m.isNeuroforge);
-  // Size ratio to the NEUROFORGE pick (1 = identical weight count).
+  // Size ratio to the NEUROFORGE model (1 = identical weight count).
   const sizeRatio = (m) => (pick ? Math.max(m.paramNum, pick.paramNum) / Math.min(m.paramNum, pick.paramNum) : Infinity);
   const sizeTwin = pick ? baseModels.find((m) => m.id !== pick.id && sizeRatio(m) < 1.01) : null;
   const efficiencyLeader = baseModels.reduce((best, m) => (!best || Number(m.efficiencyQuotient) > Number(best.efficiencyQuotient) ? m : best), null);
@@ -146,24 +146,24 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
   };
 
   return (
-    <div className="w-full rounded-3xl p-6 md:p-8 border border-white/[0.08] relative overflow-hidden backdrop-blur-2xl bg-gradient-to-b from-[#0e1424]/90 via-[#080c16]/95 to-[#04060a] shadow-2xl">
+    <div className="w-full rounded-3xl p-7 md:p-12 border border-white/[0.08] relative overflow-hidden backdrop-blur-2xl bg-gradient-to-b from-[#0e1424]/90 via-[#080c16]/95 to-[#04060a] shadow-2xl">
       {/* Coliseum Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5 pb-6 border-b border-white/[0.06] mb-6">
+      <div className="flex flex-col gap-8 pb-9 border-b border-white/[0.06] mb-9">
         <div>
-          <div className="flex items-center gap-2 font-mono text-[10px] tracking-[0.2em] text-cyan-400 uppercase mb-1">
+          <div className="flex items-center gap-2 font-mono text-[11px] tracking-[0.2em] text-cyan-400 uppercase mb-3">
             <Swords size={13} />
             <span>MODEL COLISEUM // MULTI-MODEL ARENA BENCHMARK</span>
           </div>
-          <h3 className="font-sans text-xl md:text-2xl font-black tracking-tight text-white flex items-center gap-2">
+          <h3 className="font-sans text-2xl md:text-[2rem] font-black tracking-tight text-white flex items-center gap-2">
             The Multi-Model Showdown
           </h3>
-          <p className="font-mono text-xs text-zinc-400 mt-1">
-            NEUROFORGE's pick against {Math.max(0, baseModels.length - 1)} trained baselines on {datasetName}. Test split, same protocol for every model. The trophy goes to the most accurate model.
+          <p className="text-[15px] leading-relaxed text-zinc-400 mt-3 max-w-3xl">
+            NEUROFORGE against {Math.max(0, baseModels.length - 1)} trained baselines on {datasetName}. Test split, same protocol for every model. The trophy goes to the most accurate model.
           </p>
         </div>
 
         {/* Action Buttons & Filter Controls */}
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-4">
           {/* Category Filter Pills */}
           <div className="flex items-center p-1 rounded-xl bg-black/60 border border-white/[0.08] text-[11px] font-mono">
             <button
@@ -184,7 +184,7 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
                 soundEngine.tick(1300, 0.01);
                 setFilter('same');
               }}
-              title="Only models within 3x of the NEUROFORGE pick's parameter count"
+              title="Only models within 3x of NEUROFORGE's parameter count"
               className={`px-3 py-1.5 rounded-lg flex items-center gap-1 transition-all ${
                 filter === 'same'
                   ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/30 font-semibold'
@@ -248,20 +248,20 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
       </div>
 
       {pick && sizeTwin && (
-        <div className="mb-4 p-3.5 rounded-xl bg-cyan-500/10 border border-cyan-400/30 font-mono text-xs text-cyan-100 flex items-start gap-2.5">
+        <div className="mb-9 px-6 py-5 rounded-2xl bg-cyan-500/10 border border-cyan-400/30 font-mono text-[13px] leading-relaxed text-cyan-100 flex items-start gap-3">
           <Scale size={15} className="text-cyan-300 shrink-0 mt-0.5" />
           <span>
-            Equal-size match: the NEUROFORGE pick and {sizeTwin.name} have exactly the same {sizeTwin.params} weights.{' '}
+            Equal-size match: NEUROFORGE and {sizeTwin.name} have exactly the same {sizeTwin.params} weights.{' '}
             {pick.accuracy >= sizeTwin.accuracy
-              ? `The pick scores ${(pick.accuracy - sizeTwin.accuracy).toFixed(1)} points higher (${pick.accuracy}% vs ${sizeTwin.accuracy}%).`
-              : `The pick scores ${(sizeTwin.accuracy - pick.accuracy).toFixed(1)} points lower (${pick.accuracy}% vs ${sizeTwin.accuracy}%).`}{' '}
+              ? `NEUROFORGE scores ${(pick.accuracy - sizeTwin.accuracy).toFixed(1)} points higher (${pick.accuracy}% vs ${sizeTwin.accuracy}%).`
+              : `NEUROFORGE scores ${(sizeTwin.accuracy - pick.accuracy).toFixed(1)} points lower (${pick.accuracy}% vs ${sizeTwin.accuracy}%).`}{' '}
             Same network and size: the difference is the training recipe NEUROFORGE evolved.
           </span>
         </div>
       )}
       {filter === 'same' && pick && (
         <p className="mb-4 font-mono text-[11px] text-zinc-400">
-          Weight class of the NEUROFORGE pick: models within 3× of its {pick.params} weights. {baseModels.length - filteredModels.length > 0 ? `${baseModels.length - filteredModels.length} model${baseModels.length - filteredModels.length === 1 ? '' : 's'} outside that range ${baseModels.length - filteredModels.length === 1 ? 'is' : 'are'} hidden.` : 'Every trained model is in range.'}
+          NEUROFORGE's weight class: models within 3× of its {pick.params} weights. {baseModels.length - filteredModels.length > 0 ? `${baseModels.length - filteredModels.length} model${baseModels.length - filteredModels.length === 1 ? '' : 's'} outside that range ${baseModels.length - filteredModels.length === 1 ? 'is' : 'are'} hidden.` : 'Every trained model is in range.'}
         </p>
       )}
 
@@ -332,8 +332,8 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
         </div>
       ) : (
         /* 6-LANE RACETRACK VISUALIZER */
-        <div className="space-y-4 mb-8 p-5 rounded-2xl bg-black/50 border border-white/[0.07]">
-          <div className="font-mono text-[10px] uppercase tracking-wider text-zinc-500 flex justify-between pb-1 border-b border-white/[0.04]">
+        <div className="space-y-6 mb-10 p-7 md:p-9 rounded-2xl bg-black/50 border border-white/[0.07]">
+          <div className="font-mono text-[11px] uppercase tracking-wider text-zinc-500 flex flex-wrap gap-3 justify-between pb-5 border-b border-white/[0.06]">
             <span className="flex items-center gap-1.5">
               <Activity size={12} className="text-cyan-400" />
               <span>Each lane finishes at its measured test accuracy ({filteredModels.length} contenders)</span>
@@ -344,15 +344,15 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
             </span>
           </div>
 
-          <div className="space-y-3 pt-1">
+          <div className="space-y-8 pt-3">
             {filteredModels.map((m) => {
               const prog = raceProgress[m.id] ?? m.targetFinish;
               const spd = liveSpeeds[m.id] ?? m.baseThroughput;
 
               return (
-                <div key={m.id} className="space-y-1.5">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between font-mono text-xs gap-1">
-                    <div className="flex items-center gap-2 text-white">
+                <div key={m.id} className="space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between font-mono text-sm gap-2">
+                    <div className="flex flex-wrap items-center gap-3 text-white">
                       {m.id === shownLeader?.id ? (
                         <Trophy size={14} className="text-emerald-400 animate-pulse" />
                       ) : (
@@ -361,20 +361,20 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
                       <span className={m.isNeuroforge ? 'font-bold text-emerald-300' : 'text-zinc-200'}>
                         {m.name}
                       </span>
-                      <span className={`text-[9px] px-2 py-0.5 rounded-full border ${m.badgeClass}`}>
+                      <span className={`text-[11px] px-2.5 py-0.5 rounded-full border ${m.badgeClass}`}>
                         {m.accuracy}% ACC
                       </span>
-                      <span className="text-[9px] px-1.5 py-0.5 rounded border border-white/10 text-zinc-400" title={m.pretrained ? 'Starts from ImageNet weights' : 'Starts from random weights'}>
+                      <span className="text-[10px] px-2 py-0.5 rounded border border-white/10 text-zinc-400" title={m.pretrained ? 'Starts from ImageNet weights' : 'Starts from random weights'}>
                         {m.pretrained ? 'PRETRAINED' : 'FROM SCRATCH'}
                       </span>
-                      <span className="text-[10px] text-zinc-500 hidden md:inline">
-                        ({m.params})
+                      <span className="text-xs text-zinc-500 hidden md:inline">
+                        {m.params} weights
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-3 text-[11px]">
+                    <div className="flex items-center gap-5 text-xs">
                       <span className="text-zinc-400 font-mono">
-                        {spd} <span className="text-[9px] text-zinc-500">samples/sec</span>
+                        {spd} <span className="text-[10px] text-zinc-500">samples/sec</span>
                       </span>
                       <span className={m.isNeuroforge ? 'text-emerald-400 font-bold' : 'text-zinc-400'}>
                         {m.latency}ms / sample
@@ -382,7 +382,7 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
                     </div>
                   </div>
 
-                  <div className={`w-full h-3 rounded-full bg-white/5 overflow-hidden p-0.5 border ${m.trackBorder}`}>
+                  <div className={`w-full h-3.5 rounded-full bg-white/5 overflow-hidden p-0.5 border ${m.trackBorder}`}>
                     <div
                       className={`h-full rounded-full bg-gradient-to-r ${m.gradient} transition-all duration-75 ${
                         m.isNeuroforge ? 'shadow-[0_0_14px_#00f5a0]' : 'opacity-85'
@@ -404,7 +404,7 @@ export default function ModelColiseum({ models = [], datasetName = 'the active d
             >
               <div className="flex items-center gap-2 text-emerald-300 font-bold">
                 <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
-                <span>Winner: {leader?.name} at {leader?.accuracy}% test accuracy{pick && leader && leader.id !== pick.id ? ` (NEUROFORGE pick: ${pick.accuracy}%)` : pick && leader?.id === pick.id ? ' (NEUROFORGE pick)' : ''}</span>
+                <span>Winner: {leader?.name} at {leader?.accuracy}% test accuracy{pick && leader && leader.id !== pick.id ? ` (NEUROFORGE: ${pick.accuracy}%)` : ''}</span>
               </div>
               <div className="text-[11px] text-zinc-400">
                 Throughput: <strong className="text-cyan-300">{leader?.baseThroughput || '—'} samples/sec</strong> on this machine

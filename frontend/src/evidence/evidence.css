@@ -93,7 +93,47 @@
 .nf-evidence .confusion td { width: 58px; height: 36px; text-align: center; border-radius: 6px; }
 .nf-evidence .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
+/* dense confusion grid for many classes, explained in words alongside */
+.nf-evidence .cx-headline { margin: 4px 0 14px; font-size: 15px; line-height: 1.5; color: var(--ink-2); max-width: 78ch; }
+.nf-evidence .cx-headline b { color: var(--ink); font-weight: 600; }
+.nf-evidence .cx-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; margin: 0 0 14px 160px; font-family: "IBM Plex Mono", monospace; font-size: 11px; color: var(--ink-2); }
+.nf-evidence .cx-swatch { display: inline-block; width: 11px; height: 11px; border-radius: 2px; vertical-align: -1px; margin-right: 6px; }
+.nf-evidence .cx-correct { background: var(--heat-hi); }
+.nf-evidence .cx-miss { box-shadow: inset 0 0 0 1.5px var(--rust); background: var(--heat-lo); }
+.nf-evidence .confusion-layout { margin-top: 4px; display: grid; grid-template-columns: minmax(0, auto) minmax(260px, 1fr); gap: 32px; align-items: start; }
+.nf-evidence .confusion-axes { display: grid; grid-template-columns: 20px minmax(0, 1fr); grid-template-rows: auto 1fr; column-gap: 4px; width: min(100%, calc(var(--n) * 17px + 160px)); }
+.nf-evidence .cd-x-title { grid-column: 2; margin: 0 0 4px 136px; font-family: "IBM Plex Mono", monospace; font-size: 11px; color: var(--ink-2); }
+.nf-evidence .cd-y-title { grid-column: 1; grid-row: 2; margin: 112px 0 0; writing-mode: vertical-rl; transform: rotate(180deg); justify-self: center; align-self: start; font-family: "IBM Plex Mono", monospace; font-size: 11px; color: var(--ink-2); white-space: nowrap; }
+.nf-evidence .confusion-dense { grid-column: 2; grid-row: 2; display: grid; gap: 2px; min-width: 0; }
+.nf-evidence .cd-head { align-items: end; }
+.nf-evidence .cd-col { writing-mode: vertical-rl; transform: rotate(180deg); height: 104px; font-size: 10px; line-height: 1; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; justify-self: center; text-align: left; }
+.nf-evidence .cd-col.is-active { color: var(--sodium); }
+.nf-evidence .cd-row { display: grid; grid-template-columns: 132px repeat(var(--n), minmax(0, 1fr)); gap: 2px; align-items: center; border-radius: 3px; }
+.nf-evidence .cd-row.is-active { background: rgba(212, 237, 66, 0.08); }
+.nf-evidence .cd-label { appearance: none; border: 0; background: none; padding: 0 8px 0 0; font: 10.5px/1 "Space Grotesk", system-ui, sans-serif; color: var(--ink-3); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.nf-evidence .cd-label:hover, .nf-evidence .cd-row.is-active .cd-label { color: var(--sodium); }
+.nf-evidence .cd-cell { aspect-ratio: 1; border-radius: 2px; cursor: pointer; }
+.nf-evidence .cd-cell.is-diag { box-shadow: inset 0 0 0 1px var(--line-strong); }
+.nf-evidence .cd-cell.is-miss { box-shadow: inset 0 0 0 1.5px var(--rust); }
+.nf-evidence .cd-cell:hover, .nf-evidence .cd-cell.is-focus { outline: 2px solid var(--sodium); outline-offset: 1px; position: relative; z-index: 1; }
+.nf-evidence .cx-panel { position: sticky; top: 150px; min-height: 320px; }
+.nf-evidence .cx-sentence { margin: 0 0 10px; font-size: 18px; line-height: 1.4; }
+.nf-evidence .cx-sentence b { font-weight: 600; }
+.nf-evidence .cx-bar { display: block; height: 6px; border-radius: 3px; background: var(--heat-lo); overflow: hidden; }
+.nf-evidence .cx-bar > span { display: block; height: 100%; background: var(--sodium); }
+.nf-evidence .cx-list { list-style: none; margin: 0; padding: 0; }
+.nf-evidence .cx-list li { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+.nf-evidence .cx-list li .muted { font-family: "IBM Plex Mono", monospace; font-size: 11.5px; white-space: nowrap; }
+.nf-evidence .cx-list button { appearance: none; border: 0; background: none; color: inherit; font: inherit; padding: 0; width: 100%; text-align: left; cursor: pointer; display: grid; gap: 12px; align-items: center; }
+.nf-evidence .cx-hardest button { grid-template-columns: minmax(0, 1.3fr) minmax(60px, 1fr) auto; }
+.nf-evidence .cx-list button:hover span:first-child { color: var(--sodium); }
+.nf-evidence .cx-pairs li { padding: 8px 0; }
+.nf-evidence .cx-pairs b { font-weight: 600; }
+.nf-evidence-fill, .nf-evidence-fill > .nf-bay-fill { height: 100%; }
+
 @media (max-width: 1080px) {
+  .nf-evidence .confusion-layout { grid-template-columns: minmax(0, 1fr); }
+  .nf-evidence .cx-panel { position: static; min-height: 0; }
   .nf-evidence-grid, .nf-evidence-grid-even { grid-template-columns: minmax(0, 1fr); }
   .nf-evidence .inspector { position: static; }
 }
