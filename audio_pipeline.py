@@ -34,28 +34,52 @@ def _is_audio_file(path):
     return Path(path).suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS
 
 
-def _read_wav(path):
-    with wave.open(str(path), "rb") as handle:
-        channels = handle.getnchannels()
-        sample_width = handle.getsampwidth()
-        sample_rate = handle.getframerate()
-        frame_count = handle.getnframes()
-        raw = handle.readframes(frame_count)
+class AudioDecodeError(ValueError):
+    """The bytes are not a WAV file this pipeline can decode."""
+
+
+def _decode_wav(source):
+    """Decode a PCM WAV (path or file-like) to mono float32 in [-1, 1].
+
+    Training files and uploaded files both go through here, so a clip that
+    can be trained on can always be classified.
+    """
+    try:
+        with wave.open(source if hasattr(source, "read") else str(source), "rb") as handle:
+            channels = handle.getnchannels()
+            sample_width = handle.getsampwidth()
+            sample_rate = handle.getframerate()
+            raw = handle.readframes(handle.getnframes())
+    except (wave.Error, EOFError) as error:
+        raise AudioDecodeError(f"Not a readable PCM WAV file: {error or 'the file is empty or truncated'}") from error
+
+    usable = len(raw) - len(raw) % (sample_width * channels) if sample_width and channels else 0
+    raw = raw[:usable]
+    if not raw or sample_rate <= 0:
+        raise AudioDecodeError("The WAV file contains no audio samples")
 
     if sample_width == 1:
-        waveform = torch.tensor(list(raw), dtype=torch.float32)
-        waveform = (waveform - 128.0) / 128.0
+        waveform = (torch.frombuffer(bytearray(raw), dtype=torch.uint8).float() - 128.0) / 128.0
     elif sample_width == 2:
         waveform = torch.frombuffer(bytearray(raw), dtype=torch.int16).float() / 32768.0
+    elif sample_width == 3:
+        # 24-bit little-endian: place each sample in the top three bytes of an
+        # int32 so the sign bit lands correctly, then scale back down.
+        padded = bytearray(len(raw) // 3 * 4)
+        padded[1::4], padded[2::4], padded[3::4] = raw[0::3], raw[1::3], raw[2::3]
+        waveform = torch.frombuffer(padded, dtype=torch.int32).float() / 2147483648.0
     elif sample_width == 4:
         waveform = torch.frombuffer(bytearray(raw), dtype=torch.int32).float() / 2147483648.0
     else:
-        raise ValueError(f"Unsupported WAV sample width {sample_width} bytes: {path}")
+        raise AudioDecodeError(f"Unsupported WAV sample width: {sample_width * 8}-bit")
 
     if channels > 1:
-        waveform = waveform[: waveform.numel() - (waveform.numel() % channels)]
         waveform = waveform.reshape(-1, channels).mean(dim=1)
     return waveform.clamp(-1.0, 1.0), sample_rate
+
+
+def _read_wav(path):
+    return _decode_wav(path)
 
 
 def _resample(waveform, source_rate, target_rate=TARGET_SAMPLE_RATE):
@@ -275,10 +299,7 @@ class AudioClassificationDataset(Dataset):
         key = str(path)
         if key not in _FEATURE_CACHE:
             waveform, sample_rate = _read_wav(path)
-            waveform = _resample(waveform, sample_rate)
-            waveform = _fit_clip(waveform, train=False)
-            features = waveform_to_log_mel(waveform)
-            _FEATURE_CACHE[key] = (features - features.mean()) / features.std().clamp_min(1e-5)
+            _FEATURE_CACHE[key] = waveform_to_features(waveform, sample_rate)
         return _FEATURE_CACHE[key].clone()
 
     def __getitem__(self, index):
@@ -375,22 +396,20 @@ def get_audio_dataloaders(
     return trainloader, evaluation_loader, descriptor["num_classes"]
 
 
-def audio_sample_from_bytes(data):
-    """Decode an uploaded WAV payload into the same log-mel tensor as training."""
-    import io
-
-    with wave.open(io.BytesIO(data), "rb") as handle:
-        channels = handle.getnchannels()
-        sample_width = handle.getsampwidth()
-        sample_rate = handle.getframerate()
-        raw = handle.readframes(handle.getnframes())
-    if sample_width != 2:
-        raise ValueError("Uploaded audio must be a 16-bit PCM WAV file")
-    waveform = torch.frombuffer(bytearray(raw), dtype=torch.int16).float() / 32768.0
-    if channels > 1:
-        waveform = waveform[: waveform.numel() - (waveform.numel() % channels)]
-        waveform = waveform.reshape(-1, channels).mean(dim=1)
+def waveform_to_features(waveform, sample_rate):
+    """Resample, centre-crop or pad, and normalise: the exact training transform."""
     waveform = _resample(waveform, sample_rate)
     waveform = _fit_clip(waveform, train=False)
     features = waveform_to_log_mel(waveform)
     return (features - features.mean()) / features.std().clamp_min(1e-5)
+
+
+def audio_sample_from_bytes(data):
+    """Decode an uploaded WAV payload into the same log-mel tensor as training.
+
+    Raises ``AudioDecodeError`` for anything that is not a usable WAV file.
+    """
+    import io
+
+    waveform, sample_rate = _decode_wav(io.BytesIO(data))
+    return waveform_to_features(waveform, sample_rate)

@@ -788,9 +788,12 @@ def _predict(contents: bytes, filename: str):
         saliency_map = None
         feature_shape = None
         if modality == "audio":
-            probs, feature_shape = neuroforge_core.predict_audio_distribution(
-                contents, config, num_classes=num_classes, weights_path=str(WEIGHTS_PATH), dataset_dir=dataset_dir,
-            )
+            try:
+                probs, feature_shape = neuroforge_core.predict_audio_distribution(
+                    contents, config, num_classes=num_classes, weights_path=str(WEIGHTS_PATH), dataset_dir=dataset_dir,
+                )
+            except neuroforge_core.audio_pipeline.AudioDecodeError as audio_error:
+                raise HTTPException(status_code=400, detail=f"Could not read the audio: {audio_error}")
             probs = probs.numpy()
             latency_ms = (time.perf_counter() - start_time) * 1000
         else:
