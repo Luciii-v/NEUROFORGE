@@ -89,7 +89,7 @@ Baselines retrained 29 Nov with the frozen-BatchNorm fix; the earlier 88.6% Effi
 - [ ] Classical baselines (Random Forest, SVM, logistic regression) on CNN embeddings
 
 **Audio**
-- [ ] A real ESC-50 or UrbanSound8K benchmark run (no audio run exists in `runs/`)
+- [x] A real ESC-50 benchmark run: pick 55.5% vs manual CNN 49.8% test, seed 42 (see README)
 - [ ] Official cross-validation fold aggregation (today: one fixed fold split)
 - [ ] 4-second centre crop drops audio from 5-second ESC-50 clips
 - [ ] Anti-aliased resampler (today: linear interpolation)

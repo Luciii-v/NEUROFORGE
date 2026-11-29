@@ -99,6 +99,29 @@ What this shows:
 
 **Correction (30 Nov 2026).** An earlier version of this section claimed the pick beat the equal-size EfficientNet-B0 baseline by 5.8 points (94.4% vs 88.6%). Those baselines were trained before commit `f0ca56f`, which stopped frozen backbones from updating their BatchNorm statistics during training. That bug handicapped every frozen baseline. Retrained with the fix on the same seed, split and settings, EfficientNet-B0 scores 94.5%, and the other baselines rose by 0.8–4.2 points. The old bundles are kept under `runs/20261117T18*`.
 
+## Results: ESC-50 (audio)
+
+50 environmental sound classes, 2,000 five-second clips, official folds 1–3 / 4 / 5 (1,200 / 400 / 400). Chance is 2%; one test clip moves accuracy by 0.25 points. Log-mel spectrograms (64 bands), scratch-only search (pretrained backbones are image-only), seed 42. Reproduce with:
+
+```bash
+python scripts/run_benchmark.py datasets/esc50 --generations 6 --population 10 --proxy-epochs 5 \
+  --promote-top-k 2 --epochs 60 --baseline-epochs 60 --seed 42 --baselines manual_cnn
+```
+
+| Model | Weights | Valid acc | Valid F1 | Test acc | Test macro F1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **NEUROFORGE pick** (2-layer residual CNN, 128→64 filters, kernels 3/5) | 491,506 | 68.0 | 67.2 | **55.5** | **53.3** |
+| Manual 2-layer CNN | 44,658 | 59.8 | 58.0 | 49.8 | 47.5 |
+
+The full run (search, final training and baseline) took 58 minutes on an Apple M5.
+
+What this shows:
+
+- **On audio the search adds something.** Both models train from scratch on the same features, and the pick beats the hand-made CNN by 5.7 points on test (about 23 clips) and 5.8 on macro F1.
+- **Validation overstates test here.** Both models lose 10–12.5 points from fold 4 to fold 5. Folds differ in recording sources, so the cross-fold gap is real, and one seed on one test fold is a single data point.
+- **It is not state of the art.** Published scratch CNNs reach about 64% (Piczak, 2015, 5-fold average), and pretrained audio models exceed 90%. NEUROFORGE has no pretrained audio backbones yet, and its features use a 4-second centre crop of each 5-second clip.
+- Running this benchmark exposed a crash: on Apple GPUs, designs with four or five pooling layers shrank the 64 mel rows below the classifier's 8 frequency bins. Fixed in `42b9e54`, with a regression test.
+
 ## What the search explores
 
 Two model families compete in one population (the default `hybrid` search space; `scratch` keeps only the first family):
@@ -146,7 +169,7 @@ A search never touches the active model. A training run writes its bundle first 
 
 ## Roadmap
 
-1. ~~Larger image benchmark (Oxford-IIIT Pet)~~ done above; next ESC-50 for audio, and longer final training for the Pets winner.
+1. ~~Larger image benchmark (Oxford-IIIT Pet)~~ and ESC-50 done above; next longer final training for the Pets winner, and pretrained audio backbones.
 2. Repeated seeds with mean ± spread, and a matched random-search baseline to test whether parent-guided mutation helps.
 3. Grouped splits / near-duplicate audit for datasets with multiple crops of one source image.
 4. ~~Search over pretrained backbones and their fine-tuning recipe~~ done (hybrid search space, see above). Next: ensembles of the top designs, kept only if they beat the best single model on validation.
