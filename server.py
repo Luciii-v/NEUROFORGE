@@ -188,6 +188,17 @@ def _active_dataset_dir():
     return ((load_json(METADATA_PATH) or {}).get("dataset") or {}).get("dataset_root")
 
 
+def _sample_dataset():
+    """Dataset whose images the live crucible should offer: the serving model's own
+    training data when it is still on disk, otherwise the mounted dataset."""
+    active = resolve_active_model()
+    model_dataset = (active["metadata"].get("dataset") or {}) if active["ready"] else {}
+    root = model_dataset.get("dataset_root")
+    if root and Path(root).exists():
+        return root, model_dataset
+    return _active_dataset_dir(), _active_dataset_metadata() or {}
+
+
 def _active_dataset_metadata():
     if workspace_state["dataset_metadata"]:
         return workspace_state["dataset_metadata"]
@@ -729,6 +740,9 @@ def _load_active_model(config, num_classes, dataset_dir):
         model = neuroforge_core._build_model(config, num_classes=num_classes, dataset_dir=dataset_dir)
         model.load_state_dict(torch.load(WEIGHTS_PATH, map_location=neuroforge_core.device, weights_only=True))
         model.to(neuroforge_core.device).eval()
+        with torch.no_grad():  # warm-up: the first GPU pass compiles kernels and would distort latency
+            size = int(config.get("input_size") or 64)
+            model(torch.zeros(1, 3, size, size, device=neuroforge_core.device))
         _model_cache.update({"key": key, "model": model})
     return _model_cache["model"]
 
@@ -786,6 +800,7 @@ def _predict(contents: bytes, filename: str):
                 raise HTTPException(status_code=400, detail=f"Could not read the image: {image_error}")
             model = _load_active_model(config, num_classes, dataset_dir)
             transform = neuroforge_core.inference_transform(config, dataset_dir)
+            start_time = time.perf_counter()
             input_tensor = transform(image).unsqueeze(0).to(neuroforge_core.device)
             with torch.no_grad():
                 probs = torch.softmax(model(input_tensor), dim=1)[0].cpu().numpy()
@@ -954,11 +969,17 @@ def _contained_file(root: Path, rel_path: str, suffixes) -> Path:
 @app.get("/api/samples")
 def get_sample_files():
     """One sample per class (up to 8), preferring the test/valid partitions."""
-    dataset_dir = _active_dataset_dir()
+    dataset_dir, dataset_metadata = _sample_dataset()
     if not dataset_dir or not Path(dataset_dir).exists():
         return {"samples": []}
-    dataset_metadata = _active_dataset_metadata() or {}
     root = Path(dataset_dir).resolve()
+    mounted = _active_dataset_dir() if workspace_state["dataset_dir"] else None
+    source = {
+        "dataset_name": root.name,
+        "num_classes": len(dataset_metadata.get("class_names") or []) or None,
+        "mounted_name": Path(mounted).name if mounted else None,
+        "mounted_differs": bool(mounted) and not _same_path(mounted, dataset_dir),
+    }
     samples, seen = [], set()
 
     def add(path, class_name, modality):
@@ -971,7 +992,7 @@ def get_sample_files():
         descriptor = neuroforge_core.audio_pipeline.detect_audio_dataset(dataset_dir)
         for path, _, class_name, _ in (descriptor or {}).get("samples", []):
             add(path, class_name, "audio")
-        return {"samples": samples}
+        return {"samples": samples, **source}
 
     roboflow_root = neuroforge_core.find_roboflow_dataset_root(dataset_dir)
     if roboflow_root:
@@ -982,7 +1003,7 @@ def get_sample_files():
                 continue
             for img_path, label_idx in split_samples:
                 add(img_path, class_names[label_idx], "image")
-        return {"samples": samples}
+        return {"samples": samples, **source}
 
     # ImageFolder: draw from the sealed test partition so demos aren't training images.
     image_root = neuroforge_core.find_imagefolder_dataset_root(dataset_dir)
@@ -991,12 +1012,12 @@ def get_sample_files():
     for index in split["test"]:
         path, label = dataset.samples[index]
         add(path, dataset.classes[label], "image")
-    return {"samples": samples}
+    return {"samples": samples, **source}
 
 
 @app.get("/api/sample-image")
 def get_sample_image(rel_path: str):
-    dataset_dir = _active_dataset_dir()
+    dataset_dir, _ = _sample_dataset()
     if not dataset_dir:
         raise HTTPException(status_code=404, detail="Dataset directory not configured.")
     return FileResponse(_contained_file(Path(dataset_dir), rel_path, neuroforge_core.SUPPORTED_IMAGE_EXTENSIONS))
@@ -1004,7 +1025,7 @@ def get_sample_image(rel_path: str):
 
 @app.get("/api/sample-audio")
 def get_sample_audio(rel_path: str):
-    dataset_dir = _active_dataset_dir()
+    dataset_dir, _ = _sample_dataset()
     if not dataset_dir:
         raise HTTPException(status_code=404, detail="Dataset directory not configured.")
     return FileResponse(_contained_file(Path(dataset_dir), rel_path, {".wav"}), media_type="audio/wav")

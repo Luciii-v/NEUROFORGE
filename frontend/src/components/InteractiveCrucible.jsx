@@ -27,6 +27,7 @@ export default function InteractiveCrucible({ onSetSpeech, onInferStart, onInfer
   const [result, setResult] = useState(null);
   const [inferError, setInferError] = useState(null);
   const [samples, setSamples] = useState([]);
+  const [sampleSource, setSampleSource] = useState(null);
   const [activeSampleName, setActiveSampleName] = useState(null);
   
   // Hook 1: Grad-CAM Mind Reader Saliency state
@@ -67,6 +68,7 @@ export default function InteractiveCrucible({ onSetSpeech, onInferStart, onInfer
       .then((data) => {
         if (data.samples && data.samples.length > 0) {
           setSamples(data.samples);
+          setSampleSource(data);
         }
       })
       .catch((err) => console.log('Samples API not available yet', err));
@@ -277,7 +279,7 @@ export default function InteractiveCrucible({ onSetSpeech, onInferStart, onInfer
   };
 
   const numClasses = result?.all_classes?.length || 9;
-  const randomBaseline = Math.round(100 / numClasses);
+  const randomBaseline = Math.round(1000 / numClasses) / 10;
 
   return (
     <div className="w-full rounded-3xl p-6 md:p-8 border border-white/[0.08] relative overflow-hidden backdrop-blur-2xl bg-gradient-to-b from-[#0b0e17]/80 to-[#05070c]/90 shadow-2xl">
@@ -319,6 +321,15 @@ export default function InteractiveCrucible({ onSetSpeech, onInferStart, onInfer
             <span className="text-[10px] tracking-wider uppercase text-zinc-500">Quick Test Specimen Presets:</span>
             <span className="text-[10px] text-zinc-600">Click to evaluate instantly</span>
           </div>
+          {sampleSource?.dataset_name && (
+            <p className="text-[11px] font-mono text-zinc-500 mb-2.5 leading-relaxed">
+              Held-out test images from <span className="text-zinc-300">{sampleSource.dataset_name}</span>, the data the serving model learned
+              {sampleSource.num_classes ? ` (${sampleSource.num_classes} classes)` : ''}. Anything you upload is labelled as one of those classes.
+              {sampleSource.mounted_differs && (
+                <span className="text-amber-300"> The mounted dataset ({sampleSource.mounted_name}) is different: train a model on it to test {sampleSource.mounted_name} images here.</span>
+              )}
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
             {samples.map((s, idx) => {
               const isSelected = activeSampleName === s.class_name;
@@ -646,7 +657,7 @@ export default function InteractiveCrucible({ onSetSpeech, onInferStart, onInfer
                 {result.percentage < 40 && (
                   <div className="rounded-2xl border border-amber-400/30 bg-amber-400/[0.06] px-5 py-3 text-xs font-mono text-amber-200">
                     <span className="font-semibold">Low-confidence reading.</span>{' '}
-                    {numClasses} classes give a {randomBaseline}% random baseline. This {result.percentage}% result is close to that baseline, so treat the label as uncertain—not as a reliable identification.
+                    {numClasses} classes give a {randomBaseline}% random baseline. This {result.percentage}% result is close to that baseline, so treat the label as uncertain—not as a reliable identification. The image may also show something outside the {numClasses} classes this model knows; it has no &ldquo;none of these&rdquo; answer.
                   </div>
                 )}
 
