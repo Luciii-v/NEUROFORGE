@@ -187,14 +187,14 @@ export default function NeuralCoreCanvas({
       const currentLayerNodes = [];
 
       const plinth = new THREE.Mesh(plinthGeo, plinthMat.clone());
-      plinth.position.set(x, -2.5, 0);
+      plinth.position.set(x, -(0.55 + count * 0.095) * (spec.shrink || 1) - 0.75, 0);
       plinth.scale.setScalar(0.55 + Math.min(1, count / 12) * 0.5);
       specimenGroup.add(plinth);
       plinthMeshes.push(plinth);
 
       // Wider layers get a wider ring; pooled (deeper) layers shrink like the feature map does.
       const radius = (0.55 + count * 0.095) * (spec.shrink || 1);
-      const nodeScale = spec.kind === 'input' ? 0.7 : count > 11 ? 0.6 : count > 8 ? 0.72 : count > 5 ? 0.86 : 1;
+      const nodeScale = spec.kind === 'input' ? 0.7 : count > 11 ? 0.55 : count > 8 ? 0.66 : count > 5 ? 0.76 : 0.85;
       for (let nIdx = 0; nIdx < count; nIdx++) {
         const angle = (nIdx / count) * Math.PI * 2 + lIdx * 0.45;
         const y = Math.sin(angle) * radius;
@@ -232,10 +232,13 @@ export default function NeuralCoreCanvas({
     });
 
     const maxColumnRadius = layerSpecs.reduce((m, spec) => Math.max(m, (0.55 + spec.count * 0.095) * (spec.shrink || 1)), 1);
+    const casePad = 0.7; // ball radius plus breathing room
+    const floorY = -maxColumnRadius - casePad;
+    plinthMeshes.forEach((plinth) => { plinth.position.y = floorY; });
     const fitCamera = (aspect) => {
       const tanHalf = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
       const halfWidth = ((layerSpecs.length - 1) * layerSpacing) / 2 + maxColumnRadius + 0.35;
-      const halfHeight = Math.max(maxColumnRadius, 2.2) + 1.5; // room for arcs above and labels below
+      const halfHeight = Math.max(maxColumnRadius + casePad, 2.2) + 1.6; // room for arcs above and labels below the case
       camera.position.z = Math.max(halfHeight / tanHalf, halfWidth / (tanHalf * aspect)) + 0.5;
       camera.updateProjectionMatrix();
     };
@@ -251,8 +254,9 @@ export default function NeuralCoreCanvas({
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(text, 256, 48);
-      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true, depthWrite: false }));
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true, depthWrite: false, depthTest: false }));
       sprite.scale.set(2.4, 0.45, 1);
+      sprite.renderOrder = 10; // always readable, never hidden behind the floor or the case
       return sprite;
     };
     layerSpecs.forEach((spec, lIdx) => {
@@ -262,30 +266,25 @@ export default function NeuralCoreCanvas({
         : spec.kind === 'stage' ? `stage ${lIdx} · ${spec.filters}ch`
         : `${spec.filters}ch · ${spec.kernel}×${spec.kernel}`;
       const label = makeLabel(text, spec.kind === 'head' ? '#6ee7b7' : spec.kind === 'stage' && !spec.trainable ? '#64748b' : '#cbd5e1');
-      label.position.set(x, -maxColumnRadius - 1.0, 0);
+      label.position.set(x, floorY - 0.5, 0);
       specimenGroup.add(label);
     });
 
-    // Pretrained backbone: a glass module around the borrowed stages.
-    if (topology.backbone) {
-      const { first, last } = topology.backbone;
-      const xFirst = (first - (layerSpecs.length - 1) / 2) * layerSpacing;
-      const xLast = (last - (layerSpecs.length - 1) / 2) * layerSpacing;
-      const stageRadius = layerSpecs.slice(first, last + 1)
-        .reduce((m, spec) => Math.max(m, (0.55 + spec.count * 0.095) * (spec.shrink || 1)), 1);
-      const pad = 0.75; // ball radius plus breathing room
+    // Glass case around the whole specimen, input to head. Inside it, bright balls were
+    // trained on this dataset and dim ones are frozen ImageNet weights.
+    {
+      const xFirst = -((layerSpecs.length - 1) / 2) * layerSpacing;
+      const xLast = -xFirst;
       const boxGeo = new THREE.BoxGeometry(
-        layerSpacing * 0.8 + (xLast - xFirst) + pad,
-        stageRadius * 2 + pad * 2,
-        stageRadius * 1.5 + pad * 2,
+        xLast - xFirst + maxColumnRadius * 0.9 + casePad * 2,
+        maxColumnRadius * 2 + casePad * 2,
+        maxColumnRadius * 1.5 + casePad * 2,
       );
       const glass = new THREE.Mesh(boxGeo, new THREE.MeshPhysicalMaterial({
-        color: 0x7dd3fc, transparent: true, opacity: 0.07, roughness: 0.1, metalness: 0, depthWrite: false,
+        color: 0x7dd3fc, transparent: true, opacity: 0.05, roughness: 0.1, metalness: 0, depthWrite: false,
       }));
-      glass.position.set((xFirst + xLast) / 2, 0, 0);
       specimenGroup.add(glass);
-      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(boxGeo), new THREE.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.45 }));
-      edges.position.copy(glass.position);
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(boxGeo), new THREE.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.35 }));
       specimenGroup.add(edges);
     }
 
@@ -894,7 +893,7 @@ export default function NeuralCoreCanvas({
           {activeConfig?.family === 'pretrained' ? (
             <div className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-sm border border-sky-300" />
-              <span className="text-sky-300">Glass box = pretrained backbone (lit = trained here, dim = frozen)</span>
+              <span className="text-sky-300">Pretrained backbone · bright = trained on your data, dim = frozen ImageNet</span>
             </div>
           ) : (
             <div className="flex items-center gap-1.5">
