@@ -1,269 +1,378 @@
 {
-  "schema_version": 1,
-  "num_classes": 9,
+  "schema_version": 2,
+  "num_classes": 6,
   "class_names": [
-    "Apple",
-    "Banana",
-    "Grapes",
-    "Kiwi",
-    "Mango",
-    "Orange",
-    "Pineapple",
-    "Sugerapple",
-    "Watermelon"
+    "buildings",
+    "forest",
+    "glacier",
+    "mountain",
+    "sea",
+    "street"
   ],
-  "config_hash": "fadb6bc03d4c4b1a",
-  "training_mode": "transfer_learning_resnet18",
-  "seed": 42,
-  "epochs": 22,
-  "best_metrics": {
-    "accuracy": 77.95698924731182,
-    "precision": 74.6699333190918,
-    "recall": 74.84518885612488,
-    "f1": 73.58576655387878,
-    "mse": 0.04155457019805908,
-    "rmse": 0.20384937524795532
-  },
-  "dataset": {
-    "format": "roboflow_csv_classification",
-    "modality": "image",
-    "dataset_root": "/Users/mahathavivaanveer/Developer/NEUROFORGE/datasets/fruits dataset/fruits dataset/Fruits by YOLO/Fruits by YOLO",
-    "class_names": [
-      "Apple",
-      "Banana",
-      "Grapes",
-      "Kiwi",
-      "Mango",
-      "Orange",
-      "Pineapple",
-      "Sugerapple",
-      "Watermelon"
+  "config": {
+    "num_layers": 2,
+    "filters": [
+      32,
+      64
     ],
-    "class_to_idx": {
-      "Apple": 0,
-      "Banana": 1,
-      "Grapes": 2,
-      "Kiwi": 3,
-      "Mango": 4,
-      "Orange": 5,
-      "Pineapple": 6,
-      "Sugerapple": 7,
-      "Watermelon": 8
-    },
-    "num_classes": 9,
-    "num_samples": 2960,
-    "splits": {
-      "train": 2685,
-      "valid": 186,
-      "test": 89
-    },
-    "quality_report": {
-      "train": {
-        "source_rows": 2697,
-        "usable_rows": 2685,
-        "skipped_rows": 12,
-        "skipped_examples": [
-          {
-            "filename": "Image_4_jpg.rf.bb27af93c4193234d6c56ce43f7c00fb.jpg",
-            "positive_class_count": 0,
-            "reason": "no_label"
-          },
-          {
-            "filename": "Image_66_jpg.rf.8dd66d698c416a5bec5821e20b36a89e.jpg",
-            "positive_class_count": 2,
-            "reason": "multiple_labels"
-          },
-          {
-            "filename": "gettyimages-1134709612-612x612_jpg.rf.900ece69506fdb343c631d2619d4bde9.jpg",
-            "positive_class_count": 0,
-            "reason": "no_label"
-          },
-          {
-            "filename": "Image_89_png.rf.0c3c45add41e2aa3daba35c1b8873170.jpg",
-            "positive_class_count": 2,
-            "reason": "multiple_labels"
-          },
-          {
-            "filename": "gettyimages-1134709612-612x612_jpg.rf.1010da300ab818699b7be72b4bc6cb4a.jpg",
-            "positive_class_count": 0,
-            "reason": "no_label"
-          },
-          {
-            "filename": "Image_66_jpg.rf.12b98cd670135e356fdff79810f942c2.jpg",
-            "positive_class_count": 2,
-            "reason": "multiple_labels"
-          },
-          {
-            "filename": "Image_4_jpg.rf.6bc3ea3ee80d8b9335b8fa62e812dc6a.jpg",
-            "positive_class_count": 0,
-            "reason": "no_label"
-          },
-          {
-            "filename": "Image_89_png.rf.6f84b7c336eaaab72b1e516f3f53ec82.jpg",
-            "positive_class_count": 2,
-            "reason": "multiple_labels"
-          },
-          {
-            "filename": "Image_66_jpg.rf.7c1cab107d40445cee5125a128b1bf20.jpg",
-            "positive_class_count": 2,
-            "reason": "multiple_labels"
-          },
-          {
-            "filename": "Image_4_jpg.rf.e72fe4773c9435809b4bf40f135b33e9.jpg",
-            "positive_class_count": 0,
-            "reason": "no_label"
-          }
-        ]
-      },
-      "valid": {
-        "source_rows": 187,
-        "usable_rows": 186,
-        "skipped_rows": 1,
-        "skipped_examples": [
-          {
-            "filename": "download-9-_jpeg.rf.ac086ac2b231135d97ce4c28ce1c4c84.jpg",
-            "positive_class_count": 0,
-            "reason": "no_label"
-          }
-        ]
-      },
-      "test": {
-        "source_rows": 90,
-        "usable_rows": 89,
-        "skipped_rows": 1,
-        "skipped_examples": [
-          {
-            "filename": "download-90-_jpeg.rf.11c51b1b66635c8f955d5b75987dcb6f.jpg",
-            "positive_class_count": 0,
-            "reason": "no_label"
-          }
-        ]
-      },
-      "policy": "use single-label rows; skip rows with no label or multiple labels"
-    }
+    "kernel_sizes": [
+      3,
+      3
+    ],
+    "batch_norm": true,
+    "activation": "ReLU",
+    "pooling": true,
+    "dropout": 0.2
   },
-  "weights_path": "/Users/mahathavivaanveer/Developer/NEUROFORGE/resnet18_comparison_weights.pth",
-  "held_out_test_metrics": {
-    "accuracy": 70.78651685393258,
-    "precision": 70.65138220787048,
-    "recall": 62.007808685302734,
-    "f1": 64.06423449516296,
-    "f1_present_classes": 72.07226157188416,
-    "precision_present_classes": 79.48280572891235,
-    "recall_present_classes": 69.75878477096558,
-    "mse": 0.04773909971117973,
-    "rmse": 0.218492791056633,
-    "evaluated_class_count": 8,
+  "trained_config": {
+    "num_layers": 2,
+    "filters": [
+      32,
+      64
+    ],
+    "kernel_sizes": [
+      3,
+      3
+    ],
+    "batch_norm": true,
+    "activation": "ReLU",
+    "pooling": true,
+    "dropout": 0.2
+  },
+  "config_hash": "e446a9d0cdeab3aa",
+  "training_mode": "transfer_learning_resnet18",
+  "transfer_model": "resnet18",
+  "family": "transfer_baseline",
+  "backbone": null,
+  "seed": 42,
+  "epochs": 15,
+  "epochs_run": 15,
+  "best_epoch": 15,
+  "parameters": 11179590,
+  "trainable_parameters": 3078,
+  "training_seconds": 1148.1268210411072,
+  "device": "mps",
+  "training": {
+    "optimizer": "AdamW",
+    "learning_rate": 0.003,
+    "weight_decay": 0.0001,
+    "scheduler": "CosineAnnealingLR",
+    "loss": "class-weighted cross-entropy",
+    "class_weights": [
+      1.0774,
+      1.032,
+      0.9582,
+      0.9329,
+      1.0177,
+      0.9819
+    ],
+    "selection_rule": "best validation macro F1 (accuracy tie-break)",
+    "early_stopping_patience": 8
+  },
+  "evaluation_protocol": "train -> weights; valid -> checkpoint + early stopping; test -> evaluated once on the locked checkpoint",
+  "preprocessing": {
+    "modality": "image",
+    "resize": 256,
+    "center_crop": 224,
+    "mean": [
+      0.485,
+      0.456,
+      0.406
+    ],
+    "std": [
+      0.229,
+      0.224,
+      0.225
+    ]
+  },
+  "best_metrics": {
+    "accuracy": 92.33176838810641,
+    "precision": 92.49866604804993,
+    "recall": 92.57655143737793,
+    "f1": 92.52923130989075,
+    "mse": 0.02007611282169819,
+    "rmse": 0.141690194606781
+  },
+  "validation_metrics": {
+    "accuracy": 92.33176838810641,
+    "precision": 92.49866604804993,
+    "recall": 92.57655143737793,
+    "f1": 92.52923130989075,
+    "f1_present_classes": 92.52923130989075,
+    "precision_present_classes": 92.49866604804993,
+    "recall_present_classes": 92.57655143737793,
+    "mse": 0.02007611282169819,
+    "rmse": 0.141690194606781,
+    "evaluated_class_count": 6,
     "metric_average": "macro",
     "metric_scale": "percent",
     "confusion_matrix": [
       [
-        10,
-        0,
-        0,
-        0,
+        383,
         0,
         1,
         0,
-        0,
-        0
+        1,
+        9
       ],
       [
         1,
-        9,
+        406,
         0,
-        0,
-        1,
-        0,
-        1,
-        0,
-        0
-      ],
-      [
-        0,
-        0,
-        11,
-        1,
-        0,
-        0,
-        0,
-        2,
-        0
-      ],
-      [
-        2,
-        0,
-        0,
-        10,
-        0,
-        1,
-        0,
-        0,
-        0
-      ],
-      [
-        0,
-        0,
-        0,
-        1,
-        2,
-        0,
-        0,
-        0,
-        0
-      ],
-      [
-        4,
-        0,
-        0,
-        1,
-        0,
-        9,
-        1,
-        0,
-        0
-      ],
-      [
-        2,
-        1,
-        0,
-        0,
-        0,
-        1,
-        9,
-        2,
-        0
-      ],
-      [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0
-      ],
-      [
         3,
         0,
+        2
+      ],
+      [
+        0,
+        4,
+        372,
+        54,
+        12,
+        2
+      ],
+      [
+        1,
+        0,
+        58,
+        389,
+        7,
+        1
+      ],
+      [
+        1,
+        0,
+        7,
+        7,
+        402,
+        1
+      ],
+      [
+        23,
+        0,
+        1,
+        0,
+        0,
+        408
+      ]
+    ]
+  },
+  "held_out_test_metrics": {
+    "accuracy": 91.97965571205008,
+    "precision": 92.11828112602234,
+    "recall": 92.18371510505676,
+    "f1": 92.14186072349548,
+    "f1_present_classes": 92.14186072349548,
+    "precision_present_classes": 92.11828112602234,
+    "recall_present_classes": 92.18371510505676,
+    "mse": 0.020025700330734253,
+    "rmse": 0.1415121853351593,
+    "evaluated_class_count": 6,
+    "metric_average": "macro",
+    "metric_scale": "percent",
+    "confusion_matrix": [
+      [
+        371,
         0,
         0,
         0,
+        1,
+        22
+      ],
+      [
         0,
+        408,
         0,
+        3,
+        1,
+        0
+      ],
+      [
+        1,
+        2,
+        379,
+        46,
+        16,
+        0
+      ],
+      [
         0,
-        3
+        1,
+        61,
+        389,
+        5,
+        0
+      ],
+      [
+        2,
+        0,
+        7,
+        3,
+        404,
+        2
+      ],
+      [
+        28,
+        0,
+        2,
+        1,
+        1,
+        400
       ]
     ],
     "split": "test",
-    "sample_count": 89,
-    "inference_latency_seconds": 0.19029474258422852,
-    "inference_latency_per_sample_seconds": 0.002138143175103691
+    "sample_count": 2556,
+    "inference_latency_seconds": 9.799100160598755,
+    "inference_latency_per_sample_seconds": 0.0038337637561027993
   },
+  "learning_curve": [
+    {
+      "epoch": 1,
+      "train_loss": 0.3554386247527153,
+      "train_accuracy": 87.83761113907063,
+      "valid_accuracy": 90.88419405320813,
+      "valid_f1": 91.04549884796143
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.24357360705016132,
+      "train_accuracy": 90.79013588324106,
+      "valid_accuracy": 90.96244131455398,
+      "valid_f1": 91.05624556541443
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.23325001922520724,
+      "train_accuracy": 91.2514678745177,
+      "valid_accuracy": 89.74960876369326,
+      "valid_f1": 89.79128003120422
+    },
+    {
+      "epoch": 4,
+      "train_loss": 0.2176496717222234,
+      "train_accuracy": 92.0231504781077,
+      "valid_accuracy": 91.2754303599374,
+      "valid_f1": 91.53202176094055
+    },
+    {
+      "epoch": 5,
+      "train_loss": 0.21409144961738333,
+      "train_accuracy": 92.12380473074987,
+      "valid_accuracy": 91.78403755868545,
+      "valid_f1": 91.98222160339355
+    },
+    {
+      "epoch": 6,
+      "train_loss": 0.2063497864307567,
+      "train_accuracy": 92.50964603254488,
+      "valid_accuracy": 91.70579029733959,
+      "valid_f1": 91.94278717041016
+    },
+    {
+      "epoch": 7,
+      "train_loss": 0.20285879175133884,
+      "train_accuracy": 92.48448246938433,
+      "valid_accuracy": 90.6885758998435,
+      "valid_f1": 90.96811413764954
+    },
+    {
+      "epoch": 8,
+      "train_loss": 0.20060229707847943,
+      "train_accuracy": 92.392216071129,
+      "valid_accuracy": 91.62754303599374,
+      "valid_f1": 91.86368584632874
+    },
+    {
+      "epoch": 9,
+      "train_loss": 0.19305365839425256,
+      "train_accuracy": 92.97936587820836,
+      "valid_accuracy": 91.39280125195619,
+      "valid_f1": 91.59255027770996
+    },
+    {
+      "epoch": 10,
+      "train_loss": 0.1916529949615027,
+      "train_accuracy": 92.76128166415032,
+      "valid_accuracy": 91.39280125195619,
+      "valid_f1": 91.64571166038513
+    },
+    {
+      "epoch": 11,
+      "train_loss": 0.18464939985523887,
+      "train_accuracy": 92.99614158698205,
+      "valid_accuracy": 91.66666666666666,
+      "valid_f1": 91.85298085212708
+    },
+    {
+      "epoch": 12,
+      "train_loss": 0.18445594708390414,
+      "train_accuracy": 93.24777721858749,
+      "valid_accuracy": 92.13615023474179,
+      "valid_f1": 92.3479974269867
+    },
+    {
+      "epoch": 13,
+      "train_loss": 0.17687819501693874,
+      "train_accuracy": 93.53296426774031,
+      "valid_accuracy": 91.90140845070422,
+      "valid_f1": 92.09780097007751
+    },
+    {
+      "epoch": 14,
+      "train_loss": 0.18211196669760873,
+      "train_accuracy": 93.14712296594531,
+      "valid_accuracy": 92.33176838810641,
+      "valid_f1": 92.52336621284485
+    },
+    {
+      "epoch": 15,
+      "train_loss": 0.1804754938631453,
+      "train_accuracy": 93.44908572387183,
+      "valid_accuracy": 92.33176838810641,
+      "valid_f1": 92.52923130989075
+    }
+  ],
+  "dataset": {
+    "format": "imagefolder_classification",
+    "modality": "image",
+    "dataset_root": "/Users/mahathavivaanveer/Developer/NEUROFORGE/datasets/intel-scenes",
+    "class_names": [
+      "buildings",
+      "forest",
+      "glacier",
+      "mountain",
+      "sea",
+      "street"
+    ],
+    "class_to_idx": {
+      "buildings": 0,
+      "forest": 1,
+      "glacier": 2,
+      "mountain": 3,
+      "sea": 4,
+      "street": 5
+    },
+    "class_counts": {
+      "buildings": 2628,
+      "forest": 2745,
+      "glacier": 2957,
+      "mountain": 3037,
+      "sea": 2784,
+      "street": 2883
+    },
+    "num_classes": 6,
+    "num_samples": 17034,
+    "splits": {
+      "train": 11922,
+      "valid": 2556,
+      "test": 2556
+    }
+  },
+  "weights_path": "/Users/mahathavivaanveer/Developer/NEUROFORGE/resnet18_comparison_weights.pth",
   "training_complete": true,
-  "model_type": "resnet18_transfer_baseline",
-  "architecture": "ResNet-18",
-  "comparison_role": "fixed_transfer_learning_baseline"
+  "bundle_id": "20261130T160312Z/model-resnet18-20261130T160312Z",
+  "bundle_dir": "/Users/mahathavivaanveer/Developer/NEUROFORGE/runs/20261130T160312Z/model-resnet18-20261130T160312Z",
+  "run_id": "20261130T160312Z",
+  "model_type": "resnet18_baseline",
+  "comparison_role": "fixed_resnet18_baseline"
 }

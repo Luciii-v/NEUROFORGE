@@ -1,0 +1,380 @@
+{
+  "schema_version": 2,
+  "num_classes": 6,
+  "class_names": [
+    "buildings",
+    "forest",
+    "glacier",
+    "mountain",
+    "sea",
+    "street"
+  ],
+  "config": {
+    "num_layers": 2,
+    "filters": [
+      32,
+      64
+    ],
+    "kernel_sizes": [
+      3,
+      3
+    ],
+    "batch_norm": true,
+    "activation": "ReLU",
+    "pooling": true,
+    "dropout": 0.2
+  },
+  "trained_config": {
+    "num_layers": 2,
+    "filters": [
+      32,
+      64
+    ],
+    "kernel_sizes": [
+      3,
+      3
+    ],
+    "batch_norm": true,
+    "activation": "ReLU",
+    "pooling": true,
+    "dropout": 0.2
+  },
+  "config_hash": "e446a9d0cdeab3aa",
+  "training_mode": "dynamic_cnn",
+  "transfer_model": null,
+  "family": "scratch",
+  "backbone": null,
+  "seed": 42,
+  "epochs": 15,
+  "epochs_run": 15,
+  "best_epoch": 13,
+  "parameters": 19974,
+  "trainable_parameters": 19974,
+  "training_seconds": 197.67232298851013,
+  "device": "mps",
+  "training": {
+    "optimizer": "AdamW",
+    "learning_rate": 0.003,
+    "weight_decay": 0.0001,
+    "scheduler": "CosineAnnealingLR",
+    "loss": "class-weighted cross-entropy",
+    "class_weights": [
+      1.0774,
+      1.032,
+      0.9582,
+      0.9329,
+      1.0177,
+      0.9819
+    ],
+    "selection_rule": "best validation macro F1 (accuracy tie-break)",
+    "early_stopping_patience": 8
+  },
+  "evaluation_protocol": "train -> weights; valid -> checkpoint + early stopping; test -> evaluated once on the locked checkpoint",
+  "preprocessing": {
+    "modality": "image",
+    "resize": [
+      64,
+      64
+    ],
+    "mean": [
+      0.5,
+      0.5,
+      0.5
+    ],
+    "std": [
+      0.5,
+      0.5,
+      0.5
+    ]
+  },
+  "best_metrics": {
+    "accuracy": 71.75273865414711,
+    "precision": 72.9304552078247,
+    "recall": 71.70448303222656,
+    "f1": 71.67256474494934,
+    "mse": 0.07181753218173981,
+    "rmse": 0.2679879367351532
+  },
+  "validation_metrics": {
+    "accuracy": 71.75273865414711,
+    "precision": 72.9304552078247,
+    "recall": 71.70448303222656,
+    "f1": 71.67256474494934,
+    "f1_present_classes": 71.67256474494934,
+    "precision_present_classes": 72.9304552078247,
+    "recall_present_classes": 71.70448303222656,
+    "mse": 0.07181753218173981,
+    "rmse": 0.2679879367351532,
+    "evaluated_class_count": 6,
+    "metric_average": "macro",
+    "metric_scale": "percent",
+    "confusion_matrix": [
+      [
+        207,
+        9,
+        17,
+        25,
+        31,
+        105
+      ],
+      [
+        3,
+        361,
+        1,
+        5,
+        1,
+        41
+      ],
+      [
+        1,
+        3,
+        322,
+        55,
+        55,
+        8
+      ],
+      [
+        2,
+        1,
+        71,
+        288,
+        89,
+        5
+      ],
+      [
+        10,
+        2,
+        40,
+        33,
+        327,
+        6
+      ],
+      [
+        43,
+        15,
+        11,
+        13,
+        21,
+        329
+      ]
+    ]
+  },
+  "held_out_test_metrics": {
+    "accuracy": 71.63536776212833,
+    "precision": 72.33941555023193,
+    "recall": 71.57091498374939,
+    "f1": 71.53952121734619,
+    "f1_present_classes": 71.53952121734619,
+    "precision_present_classes": 72.33941555023193,
+    "recall_present_classes": 71.57091498374939,
+    "mse": 0.07202252000570297,
+    "rmse": 0.268370121717453,
+    "evaluated_class_count": 6,
+    "metric_average": "macro",
+    "metric_scale": "percent",
+    "confusion_matrix": [
+      [
+        210,
+        8,
+        15,
+        18,
+        30,
+        113
+      ],
+      [
+        6,
+        354,
+        0,
+        8,
+        1,
+        43
+      ],
+      [
+        1,
+        1,
+        319,
+        60,
+        57,
+        6
+      ],
+      [
+        7,
+        1,
+        73,
+        298,
+        74,
+        3
+      ],
+      [
+        13,
+        1,
+        38,
+        31,
+        328,
+        7
+      ],
+      [
+        57,
+        21,
+        10,
+        6,
+        16,
+        322
+      ]
+    ],
+    "split": "test",
+    "sample_count": 2556,
+    "inference_latency_seconds": 1.4203522205352783,
+    "inference_latency_per_sample_seconds": 0.0005556933570169321
+  },
+  "learning_curve": [
+    {
+      "epoch": 1,
+      "train_loss": 1.2599045312340884,
+      "train_accuracy": 48.34759268579097,
+      "valid_accuracy": 62.01095461658842,
+      "valid_f1": 61.719053983688354
+    },
+    {
+      "epoch": 2,
+      "train_loss": 1.1377529766470353,
+      "train_accuracy": 54.35329642677403,
+      "valid_accuracy": 62.715179968701094,
+      "valid_f1": 59.335869550704956
+    },
+    {
+      "epoch": 3,
+      "train_loss": 1.1091070251668838,
+      "train_accuracy": 55.25079684616675,
+      "valid_accuracy": 63.6150234741784,
+      "valid_f1": 62.981706857681274
+    },
+    {
+      "epoch": 4,
+      "train_loss": 1.0709504437319097,
+      "train_accuracy": 57.481966113068275,
+      "valid_accuracy": 67.2926447574335,
+      "valid_f1": 66.72176718711853
+    },
+    {
+      "epoch": 5,
+      "train_loss": 1.0456390447795072,
+      "train_accuracy": 58.64787787284013,
+      "valid_accuracy": 68.62284820031299,
+      "valid_f1": 68.58202815055847
+    },
+    {
+      "epoch": 6,
+      "train_loss": 1.0238222887809263,
+      "train_accuracy": 59.56215400100654,
+      "valid_accuracy": 69.44444444444444,
+      "valid_f1": 69.10531520843506
+    },
+    {
+      "epoch": 7,
+      "train_loss": 1.0077790155767756,
+      "train_accuracy": 60.31706089582285,
+      "valid_accuracy": 69.91392801251956,
+      "valid_f1": 69.9187695980072
+    },
+    {
+      "epoch": 8,
+      "train_loss": 0.9971517789810099,
+      "train_accuracy": 61.222949169602416,
+      "valid_accuracy": 68.97496087636932,
+      "valid_f1": 68.44350695610046
+    },
+    {
+      "epoch": 9,
+      "train_loss": 0.9818906513127413,
+      "train_accuracy": 62.45596376446905,
+      "valid_accuracy": 70.53990610328638,
+      "valid_f1": 70.41530013084412
+    },
+    {
+      "epoch": 10,
+      "train_loss": 0.9748664648137628,
+      "train_accuracy": 61.810098976681765,
+      "valid_accuracy": 69.13145539906104,
+      "valid_f1": 68.34354996681213
+    },
+    {
+      "epoch": 11,
+      "train_loss": 0.9605060838123056,
+      "train_accuracy": 62.858580775037744,
+      "valid_accuracy": 70.53990610328638,
+      "valid_f1": 70.2754020690918
+    },
+    {
+      "epoch": 12,
+      "train_loss": 0.9478354769594529,
+      "train_accuracy": 63.630263378627745,
+      "valid_accuracy": 71.20500782472612,
+      "valid_f1": 71.13870978355408
+    },
+    {
+      "epoch": 13,
+      "train_loss": 0.9454283440176816,
+      "train_accuracy": 63.34507632947492,
+      "valid_accuracy": 71.75273865414711,
+      "valid_f1": 71.67256474494934
+    },
+    {
+      "epoch": 14,
+      "train_loss": 0.9435655869902136,
+      "train_accuracy": 63.9909411172622,
+      "valid_accuracy": 71.75273865414711,
+      "valid_f1": 71.51618599891663
+    },
+    {
+      "epoch": 15,
+      "train_loss": 0.9446282179597865,
+      "train_accuracy": 63.77285690320416,
+      "valid_accuracy": 71.55712050078247,
+      "valid_f1": 71.39437794685364
+    }
+  ],
+  "dataset": {
+    "format": "imagefolder_classification",
+    "modality": "image",
+    "dataset_root": "/Users/mahathavivaanveer/Developer/NEUROFORGE/datasets/intel-scenes",
+    "class_names": [
+      "buildings",
+      "forest",
+      "glacier",
+      "mountain",
+      "sea",
+      "street"
+    ],
+    "class_to_idx": {
+      "buildings": 0,
+      "forest": 1,
+      "glacier": 2,
+      "mountain": 3,
+      "sea": 4,
+      "street": 5
+    },
+    "class_counts": {
+      "buildings": 2628,
+      "forest": 2745,
+      "glacier": 2957,
+      "mountain": 3037,
+      "sea": 2784,
+      "street": 2883
+    },
+    "num_classes": 6,
+    "num_samples": 17034,
+    "splits": {
+      "train": 11922,
+      "valid": 2556,
+      "test": 2556
+    }
+  },
+  "weights_path": "/Users/mahathavivaanveer/Developer/NEUROFORGE/manual_cnn_comparison_weights.pth",
+  "training_complete": true,
+  "bundle_id": "20261130T154424Z/model-dynamic-20261130T154424Z",
+  "bundle_dir": "/Users/mahathavivaanveer/Developer/NEUROFORGE/runs/20261130T154424Z/model-dynamic-20261130T154424Z",
+  "run_id": "20261130T154424Z",
+  "model_type": "manual_cnn_baseline",
+  "comparison_role": "fixed_manual_cnn_baseline"
+}

@@ -1,5 +1,8 @@
 {
   "model_type": "manual_baseline",
+  "run_id": "20261130T025800Z",
+  "budget": "3 proxy epochs",
+  "evaluation_split": "valid",
   "config": {
     "num_layers": 2,
     "filters": [
@@ -15,126 +18,84 @@
     "pooling": true,
     "dropout": 0.2
   },
-  "accuracy": 50.0,
-  "precision": 52.60875225067139,
-  "recall": 46.10096216201782,
-  "f1": 43.222686648368835,
-  "f1_present_classes": 43.222686648368835,
-  "precision_present_classes": 52.60875225067139,
-  "recall_present_classes": 46.10096216201782,
-  "mse": 0.07973891496658325,
-  "rmse": 0.2823807895183563,
-  "evaluated_class_count": 9,
+  "accuracy": 62.36306729264476,
+  "precision": 65.05929827690125,
+  "recall": 61.959826946258545,
+  "f1": 61.25437617301941,
+  "f1_present_classes": 61.25437617301941,
+  "precision_present_classes": 65.05929827690125,
+  "recall_present_classes": 61.959826946258545,
+  "mse": 0.08984942734241486,
+  "rmse": 0.2997489273548126,
+  "evaluated_class_count": 6,
   "metric_average": "macro",
   "metric_scale": "percent",
   "confusion_matrix": [
     [
-      15,
-      0,
-      0,
-      0,
-      0,
-      0,
-      1,
-      0,
-      0
-    ],
-    [
-      0,
-      24,
-      0,
-      0,
-      1,
-      2,
-      0,
-      0,
-      0
-    ],
-    [
-      3,
-      1,
-      8,
-      2,
-      0,
-      0,
-      1,
+      98,
       9,
-      1
+      53,
+      64,
+      41,
+      129
+    ],
+    [
+      2,
+      333,
+      3,
+      10,
+      2,
+      62
+    ],
+    [
+      3,
+      3,
+      287,
+      77,
+      69,
+      5
     ],
     [
       0,
-      3,
-      1,
+      0,
+      72,
+      294,
+      83,
+      7
+    ],
+    [
+      4,
+      2,
+      55,
+      64,
+      287,
+      6
+    ],
+    [
+      29,
       16,
-      0,
-      0,
-      0,
-      1,
-      0
-    ],
-    [
-      1,
-      5,
-      0,
-      0,
-      3,
-      5,
-      0,
-      1,
-      0
-    ],
-    [
-      0,
-      1,
-      0,
-      0,
-      5,
-      18,
-      0,
-      2,
-      0
-    ],
-    [
-      5,
-      6,
-      0,
-      4,
-      2,
-      2,
-      5,
-      4,
-      2
-    ],
-    [
-      0,
-      0,
-      0,
-      4,
-      0,
-      0,
-      0,
-      0,
-      0
-    ],
-    [
-      13,
-      0,
-      0,
-      0,
-      0,
-      0,
-      0,
-      5,
-      4
+      17,
+      43,
+      32,
+      295
     ]
   ],
-  "parameters": 20169,
-  "training_time_seconds": 7.700967311859131,
-  "inference_latency_seconds": 0.2541682720184326,
-  "inference_latency_per_sample_seconds": 0.0013664960861206055,
-  "num_classes": 9,
+  "parameters": 19974,
+  "trainable_parameters": 19974,
+  "family": "scratch",
+  "proxy_epochs": 3,
+  "recipe": {
+    "optimizer": "Adam",
+    "learning_rate": 0.001,
+    "scheduler": null,
+    "loss": "class-weighted cross-entropy"
+  },
+  "training_time_seconds": 21.051748991012573,
+  "inference_latency_seconds": 0.9196321964263916,
+  "inference_latency_per_sample_seconds": 0.0003597935040791829,
+  "num_classes": 6,
   "seed": 42,
   "config_hash": "e446a9d0cdeab3aa",
-  "score": 48.462175448566434,
+  "score": 62.66853835241336,
   "status": "evaluated"
 }

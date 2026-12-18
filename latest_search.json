@@ -1,0 +1,209 @@
+{
+  "schema_version": 2,
+  "run_id": "20261130T025800Z",
+  "run_dir": "/Users/mahathavivaanveer/Developer/NEUROFORGE/runs/20261130T025800Z",
+  "seed": 42,
+  "generations": 8,
+  "generations_completed": 8,
+  "stopped_early": false,
+  "stop_reason": "generation_cap",
+  "target_accuracy": null,
+  "target_reached": false,
+  "target_reached_at_generation": null,
+  "time_budget_minutes": null,
+  "search_minutes": 78.8,
+  "population_size": 8,
+  "proxy_epochs": 3,
+  "search_space": "scratch",
+  "large_backbones": false,
+  "promotion": {
+    "top_k": 3,
+    "epochs": 6,
+    "candidates": [
+      "20261130T025800Z-G09-C02",
+      "20261130T025800Z-G09-C01",
+      "20261130T025800Z-G09-C03"
+    ]
+  },
+  "best_family": "scratch",
+  "unique_evaluations": 61,
+  "reused_evaluations": 7,
+  "dataset": {
+    "format": "imagefolder_classification",
+    "modality": "image",
+    "dataset_root": "/Users/mahathavivaanveer/Developer/NEUROFORGE/datasets/intel-scenes",
+    "class_names": [
+      "buildings",
+      "forest",
+      "glacier",
+      "mountain",
+      "sea",
+      "street"
+    ],
+    "class_to_idx": {
+      "buildings": 0,
+      "forest": 1,
+      "glacier": 2,
+      "mountain": 3,
+      "sea": 4,
+      "street": 5
+    },
+    "class_counts": {
+      "buildings": 2628,
+      "forest": 2745,
+      "glacier": 2957,
+      "mountain": 3037,
+      "sea": 2784,
+      "street": 2883
+    },
+    "num_classes": 6,
+    "num_samples": 17034,
+    "splits": {
+      "train": 11922,
+      "valid": 2556,
+      "test": 2556
+    }
+  },
+  "split_strategy": "stratified_imagefolder",
+  "evaluation_split": "valid",
+  "objective": "0.45*accuracy + 0.25*precision + 0.30*f1 - max(0, log10(params) - 5) - latency_per_sample*100 (validation split)",
+  "best_candidate_id": "20261130T025800Z-G09-C02",
+  "best_config": {
+    "num_layers": 4,
+    "filters": [
+      64,
+      64,
+      64,
+      32
+    ],
+    "kernel_sizes": [
+      3,
+      3,
+      3,
+      5
+    ],
+    "batch_norm": true,
+    "activation": "ReLU",
+    "pooling": true,
+    "dropout": 0.2,
+    "block_type": "residual"
+  },
+  "best_metrics": {
+    "accuracy": 82.86384976525821,
+    "precision": 83.87256264686584,
+    "recall": 82.84221291542053,
+    "f1": 82.9295814037323,
+    "parameters": 266918,
+    "score": 82.6482289614801
+  },
+  "best_config_hash": "107544a38da5a8d2",
+  "manual_baseline": {
+    "model_type": "manual_baseline",
+    "run_id": "20261130T025800Z",
+    "budget": "3 proxy epochs",
+    "evaluation_split": "valid",
+    "config": {
+      "num_layers": 2,
+      "filters": [
+        32,
+        64
+      ],
+      "kernel_sizes": [
+        3,
+        3
+      ],
+      "batch_norm": true,
+      "activation": "ReLU",
+      "pooling": true,
+      "dropout": 0.2
+    },
+    "accuracy": 62.36306729264476,
+    "precision": 65.05929827690125,
+    "recall": 61.959826946258545,
+    "f1": 61.25437617301941,
+    "f1_present_classes": 61.25437617301941,
+    "precision_present_classes": 65.05929827690125,
+    "recall_present_classes": 61.959826946258545,
+    "mse": 0.08984942734241486,
+    "rmse": 0.2997489273548126,
+    "evaluated_class_count": 6,
+    "metric_average": "macro",
+    "metric_scale": "percent",
+    "confusion_matrix": [
+      [
+        98,
+        9,
+        53,
+        64,
+        41,
+        129
+      ],
+      [
+        2,
+        333,
+        3,
+        10,
+        2,
+        62
+      ],
+      [
+        3,
+        3,
+        287,
+        77,
+        69,
+        5
+      ],
+      [
+        0,
+        0,
+        72,
+        294,
+        83,
+        7
+      ],
+      [
+        4,
+        2,
+        55,
+        64,
+        287,
+        6
+      ],
+      [
+        29,
+        16,
+        17,
+        43,
+        32,
+        295
+      ]
+    ],
+    "parameters": 19974,
+    "trainable_parameters": 19974,
+    "family": "scratch",
+    "proxy_epochs": 3,
+    "recipe": {
+      "optimizer": "Adam",
+      "learning_rate": 0.001,
+      "scheduler": null,
+      "loss": "class-weighted cross-entropy"
+    },
+    "training_time_seconds": 21.051748991012573,
+    "inference_latency_seconds": 0.9196321964263916,
+    "inference_latency_per_sample_seconds": 0.0003597935040791829,
+    "num_classes": 6,
+    "seed": 42,
+    "config_hash": "e446a9d0cdeab3aa",
+    "score": 62.66853835241336,
+    "status": "evaluated"
+  },
+  "comparison": {
+    "accuracy_delta": 20.50078247261345,
+    "precision_delta": 18.8132643699646,
+    "recall_delta": 20.882385969161987,
+    "f1_delta": 21.67520523071289,
+    "parameter_delta": 246944
+  },
+  "training_mode": "dynamic_cnn_proxy_search"
+}

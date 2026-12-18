@@ -1,4 +1,5 @@
 import hashlib
+import copy
 import csv
 import json
 import os
@@ -31,10 +32,19 @@ def set_random_seed(seed):
         torch.cuda.manual_seed_all(seed)
 
 
+def is_pretrained_config(config):
+    """True for search candidates built on an ImageNet-pretrained backbone."""
+    return isinstance(config, dict) and config.get("family") == "pretrained"
+
+
 def validate_config(config):
     """Validate an architecture config before it reaches PyTorch."""
     if not isinstance(config, dict):
         raise ValueError("Architecture config must be a dictionary")
+    if is_pretrained_config(config):
+        return _validate_pretrained_config(config)
+    if config.get("family", "scratch") != "scratch":
+        raise ValueError("family must be 'scratch' or 'pretrained'")
 
     num_layers = config.get("num_layers")
     filters = config.get("filters")
@@ -55,6 +65,19 @@ def validate_config(config):
     dropout = config.get("dropout", 0)
     if not isinstance(dropout, (int, float)) or not 0 <= dropout <= 0.5:
         raise ValueError("dropout must be between 0 and 0.5")
+    if config.get("block_type", "plain") not in SUPPORTED_BLOCK_TYPES:
+        raise ValueError("block_type must be plain, residual, or depthwise")
+    if config.get("input_size", DEFAULT_INPUT_SIZE) not in SUPPORTED_INPUT_SIZES:
+        raise ValueError("input_size must be 64, 96, or 128")
+    # Optional training-recipe genes for scratch CNNs (absent = the original recipe).
+    if config.get("augment", "standard") not in AUGMENT_CHOICES:
+        raise ValueError("augment must be standard or trivial")
+    smoothing = config.get("label_smoothing", 0.0)
+    if not isinstance(smoothing, (int, float)) or not 0 <= smoothing <= 0.3:
+        raise ValueError("label_smoothing must be between 0 and 0.3")
+    mixup = config.get("mixup", 0.0)
+    if not isinstance(mixup, (int, float)) or not 0 <= mixup <= 1:
+        raise ValueError("mixup must be between 0 and 1")
     return config
 
 
@@ -63,44 +86,66 @@ def config_hash(config):
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
-def get_split_indices(dataset_size, seed=42, train_fraction=0.8, labels=None):
-    """Create one deterministic, class-aware train/evaluation split."""
-    if dataset_size < 2:
-        raise ValueError("Dataset must contain at least two samples")
+SPLIT_SCHEMA_VERSION = 2
+VALID_FRACTION = 0.15
+TEST_FRACTION = 0.15
+
+
+def get_split_indices(dataset_size, seed=42, labels=None, valid_fraction=VALID_FRACTION, test_fraction=TEST_FRACTION):
+    """Create one deterministic train/valid/test split.
+
+    Validation is used for every development decision (candidate ranking,
+    checkpoint choice, early stopping). Test is touched exactly once, after
+    the model is locked. Classes with fewer than three samples stay in train
+    because they cannot be represented in all three partitions.
+    """
+    if dataset_size < 3:
+        raise ValueError("Dataset must contain at least three samples")
     generator = torch.Generator().manual_seed(seed)
 
+    def carve(indices):
+        count = len(indices)
+        if count < 3:
+            return list(indices), [], []
+        test_count = max(1, round(count * test_fraction))
+        valid_count = max(1, round(count * valid_fraction))
+        return (
+            indices[test_count + valid_count:],
+            indices[test_count:test_count + valid_count],
+            indices[:test_count],
+        )
+
+    train_indices, valid_indices, test_indices = [], [], []
     if labels is not None:
         if len(labels) != dataset_size:
             raise ValueError("labels must have one entry per dataset sample")
         grouped_indices = {}
         for index, label in enumerate(labels):
             grouped_indices.setdefault(label, []).append(index)
-        train_indices = []
-        test_indices = []
-        for class_indices in grouped_indices.values():
+        for label in sorted(grouped_indices):
+            class_indices = grouped_indices[label]
             order = torch.randperm(len(class_indices), generator=generator).tolist()
-            shuffled = [class_indices[index] for index in order]
-            if len(shuffled) == 1:
-                train_indices.extend(shuffled)
-                continue
-            train_size = max(1, min(len(shuffled) - 1, int(train_fraction * len(shuffled))))
-            train_indices.extend(shuffled[:train_size])
-            test_indices.extend(shuffled[train_size:])
-        return {
-            "train": train_indices,
-            "test": test_indices,
-            "seed": seed,
-            "stratified": True,
-        }
+            train, valid, test = carve([class_indices[index] for index in order])
+            train_indices.extend(train)
+            valid_indices.extend(valid)
+            test_indices.extend(test)
+    else:
+        train_indices, valid_indices, test_indices = carve(torch.randperm(dataset_size, generator=generator).tolist())
 
-    train_size = max(1, min(dataset_size - 1, int(train_fraction * dataset_size)))
-    indices = torch.randperm(dataset_size, generator=generator).tolist()
     return {
-        "train": indices[:train_size],
-        "test": indices[train_size:],
+        "schema": SPLIT_SCHEMA_VERSION,
+        "strategy": "stratified_imagefolder" if labels is not None else "random_imagefolder",
+        "train": sorted(train_indices),
+        "valid": sorted(valid_indices),
+        "test": sorted(test_indices),
         "seed": seed,
-        "stratified": False,
+        "stratified": labels is not None,
     }
+
+
+def split_is_current(split_indices):
+    """Older runs stored a two-way train/test split that leaked test into selection."""
+    return bool(split_indices) and "valid" in split_indices and "test" in split_indices
 
 
 def find_roboflow_dataset_root(dataset_dir):
@@ -212,7 +257,145 @@ class RoboflowClassificationDataset(torch.utils.data.Dataset):
         return image, label
 
 
-def _image_transform(dataset_dir=None, train=False):
+IMAGENET_MEAN = (0.485, 0.456, 0.406)
+IMAGENET_STD = (0.229, 0.224, 0.225)
+TRANSFER_INPUT_SIZE = 224
+DEFAULT_INPUT_SIZE = 64
+SUPPORTED_INPUT_SIZES = {64, 96, 128}
+SUPPORTED_BLOCK_TYPES = {"plain", "residual", "depthwise"}
+
+
+# ---------------------------------------------------------------------------
+# Pretrained-backbone candidates
+#
+# The search can build a model two ways: a DynamicCNN from random weights
+# ("scratch"), or an ImageNet-pretrained torchvision backbone with a new head
+# ("pretrained"). A pretrained candidate's genes are the backbone, how much of
+# it is fine-tuned, and the training recipe. Its num_layers / filters /
+# kernel_sizes are informational (the backbone's four stage widths) so every
+# view that draws an architecture keeps working; they are fixed per backbone.
+# ---------------------------------------------------------------------------
+
+PRETRAINED_BACKBONES = {
+    # name: label, torchvision builder, weights enum, head attribute, informative stage widths, large?
+    "resnet18": {"label": "ResNet-18", "builder": "resnet18", "weights": "ResNet18_Weights", "head": "fc", "stages": [64, 128, 256, 512], "large": False},
+    "efficientnet_b0": {"label": "EfficientNet-B0", "builder": "efficientnet_b0", "weights": "EfficientNet_B0_Weights", "head": "classifier", "stages": [24, 40, 112, 320], "large": False},
+    "mobilenet_v3_small": {"label": "MobileNet-V3 Small", "builder": "mobilenet_v3_small", "weights": "MobileNet_V3_Small_Weights", "head": "classifier", "stages": [16, 24, 48, 96], "large": False},
+    "resnet50": {"label": "ResNet-50", "builder": "resnet50", "weights": "ResNet50_Weights", "head": "fc", "stages": [256, 512, 1024, 2048], "large": True},
+    "convnext_tiny": {"label": "ConvNeXt-Tiny", "builder": "convnext_tiny", "weights": "ConvNeXt_Tiny_Weights", "head": "classifier", "stages": [96, 192, 384, 768], "large": True},
+    "efficientnet_v2_s": {"label": "EfficientNet-V2-S", "builder": "efficientnet_v2_s", "weights": "EfficientNet_V2_S_Weights", "head": "classifier", "stages": [48, 64, 160, 256], "large": True},
+}
+FINETUNE_CHOICES = ("head", "last", "full")       # train the new head only / + last stage / everything
+PRETRAINED_INPUT_SIZES = (160, 192, 224)
+PRETRAINED_LEARNING_RATES = (0.0003, 0.001, 0.003)
+AUGMENT_CHOICES = ("standard", "trivial")
+LABEL_SMOOTHING_CHOICES = (0.0, 0.1)
+BACKBONE_LR_SCALE = 0.1                           # pretrained layers learn 10x slower than the new head
+
+
+def pretrained_config(backbone, finetune="last", input_size=224, learning_rate=0.001, augment="standard", label_smoothing=0.1, dropout=0.2):
+    """Build a complete, valid pretrained-candidate config."""
+    stages = PRETRAINED_BACKBONES[backbone]["stages"]
+    return {
+        "family": "pretrained",
+        "backbone": backbone,
+        "finetune": finetune,
+        "input_size": input_size,
+        "learning_rate": learning_rate,
+        "augment": augment,
+        "label_smoothing": label_smoothing,
+        "dropout": dropout,
+        "num_layers": len(stages),
+        "filters": list(stages),
+        "kernel_sizes": [3] * len(stages),
+    }
+
+
+def _validate_pretrained_config(config):
+    backbone = config.get("backbone")
+    if backbone not in PRETRAINED_BACKBONES:
+        raise ValueError(f"backbone must be one of {', '.join(PRETRAINED_BACKBONES)}")
+    if config.get("finetune") not in FINETUNE_CHOICES:
+        raise ValueError("finetune must be head, last, or full")
+    if config.get("input_size") not in PRETRAINED_INPUT_SIZES:
+        raise ValueError(f"pretrained input_size must be one of {PRETRAINED_INPUT_SIZES}")
+    if config.get("learning_rate") not in PRETRAINED_LEARNING_RATES:
+        raise ValueError(f"learning_rate must be one of {PRETRAINED_LEARNING_RATES}")
+    if config.get("augment") not in AUGMENT_CHOICES:
+        raise ValueError("augment must be standard or trivial")
+    if config.get("label_smoothing") not in LABEL_SMOOTHING_CHOICES:
+        raise ValueError("label_smoothing must be 0.0 or 0.1")
+    dropout = config.get("dropout", 0)
+    if not isinstance(dropout, (int, float)) or not 0 <= dropout <= 0.5:
+        raise ValueError("dropout must be between 0 and 0.5")
+    stages = PRETRAINED_BACKBONES[backbone]["stages"]
+    if config.get("filters") != stages or config.get("num_layers") != len(stages) or config.get("kernel_sizes") != [3] * len(stages):
+        raise ValueError("num_layers/filters/kernel_sizes must describe the backbone's stages; build configs with pretrained_config()")
+    return config
+
+
+def backbone_label(config):
+    return PRETRAINED_BACKBONES.get((config or {}).get("backbone"), {}).get("label", "pretrained backbone")
+
+
+def input_size_for(config):
+    default = TRANSFER_INPUT_SIZE if is_pretrained_config(config) else DEFAULT_INPUT_SIZE
+    return int((config or {}).get("input_size", default))
+
+
+def inference_transform(config, dataset_dir=None):
+    """The deterministic preprocessing a saved search model expects at inference time."""
+    return _image_transform(dataset_dir, train=False, transfer=is_pretrained_config(config), image_size=input_size_for(config))
+
+
+def preprocessing_descriptor(config=None, dataset_dir=None, transfer=False):
+    """Describe exactly how inference inputs must be prepared for a checkpoint."""
+    if _dataset_modality(dataset_dir) == "audio":
+        return {
+            "modality": "audio",
+            "sample_rate": audio_pipeline.TARGET_SAMPLE_RATE,
+            "clip_seconds": audio_pipeline.TARGET_SAMPLES / audio_pipeline.TARGET_SAMPLE_RATE,
+            "n_fft": audio_pipeline.N_FFT,
+            "n_mels": audio_pipeline.N_MELS,
+            "features": "log-mel, per-clip normalised",
+            **({"backbone_input": f"spectrogram resized to {input_size_for(config) if is_pretrained_config(config) else TRANSFER_INPUT_SIZE}px square, copied to 3 channels"}
+               if transfer or is_pretrained_config(config) else {}),
+        }
+    if transfer or is_pretrained_config(config):
+        size = input_size_for(config) if is_pretrained_config(config) else TRANSFER_INPUT_SIZE
+        return {
+            "modality": "image",
+            "resize": _resize_for_crop(size),
+            "center_crop": size,
+            "mean": list(IMAGENET_MEAN),
+            "std": list(IMAGENET_STD),
+        }
+    size = input_size_for(config)
+    return {"modality": "image", "resize": [size, size], "mean": [0.5] * 3, "std": [0.5] * 3}
+
+
+def _resize_for_crop(size):
+    """Standard ImageNet evaluation ratio: resize the short side to size*256/224, then centre-crop."""
+    return int(round(size * 256 / 224))
+
+
+def _image_transform(dataset_dir=None, train=False, transfer=False, image_size=DEFAULT_INPUT_SIZE, augment="standard"):
+    if transfer:
+        # Pretrained backbones expect ImageNet resolution and statistics;
+        # feeding them 64px images with 0.5/0.5 normalisation cripples them.
+        if train:
+            operations = [
+                transforms.RandomResizedCrop(image_size, scale=(0.7, 1.0)),
+                transforms.RandomHorizontalFlip(),
+            ]
+            if augment == "trivial":
+                operations.append(transforms.TrivialAugmentWide())
+            else:
+                operations.append(transforms.ColorJitter(brightness=0.15, contrast=0.15, saturation=0.1))
+        else:
+            operations = [transforms.Resize(_resize_for_crop(image_size)), transforms.CenterCrop(image_size)]
+        return transforms.Compose(operations + [transforms.ToTensor(), transforms.Normalize(IMAGENET_MEAN, IMAGENET_STD)])
+
     if dataset_dir is None:
         if train:
             return transforms.Compose([
@@ -228,12 +411,21 @@ def _image_transform(dataset_dir=None, train=False):
             transforms.Normalize((0.4914, 0.4822, 0.4465), (0.2023, 0.1994, 0.2010)),
         ])
 
-    operations = [transforms.Resize((64, 64))]
-    if train:
-        operations.extend([
+    if train and augment == "trivial":
+        operations = [
+            transforms.RandomResizedCrop(image_size, scale=(0.6, 1.0), ratio=(0.85, 1.15)),
+            transforms.RandomHorizontalFlip(),
+            transforms.TrivialAugmentWide(),
+        ]
+    elif train:
+        operations = [
+            transforms.RandomResizedCrop(image_size, scale=(0.8, 1.0), ratio=(0.9, 1.1)),
             transforms.RandomHorizontalFlip(),
             transforms.RandomRotation(8),
-        ])
+            transforms.ColorJitter(brightness=0.15, contrast=0.15, saturation=0.1),
+        ]
+    else:
+        operations = [transforms.Resize((image_size, image_size))]
     operations.extend([
         transforms.ToTensor(),
         transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
@@ -241,8 +433,8 @@ def _image_transform(dataset_dir=None, train=False):
     return transforms.Compose(operations)
 
 
-def get_image_split_indices(dataset_dir, seed=42, train_fraction=0.8):
-    """Build a deterministic stratified split for an ImageFolder dataset."""
+def get_image_split_indices(dataset_dir, seed=42):
+    """Build a deterministic stratified train/valid/test split for an image dataset."""
     if find_roboflow_dataset_root(dataset_dir):
         metadata = get_dataset_metadata(dataset_dir)
         return {
@@ -254,20 +446,15 @@ def get_image_split_indices(dataset_dir, seed=42, train_fraction=0.8):
         }
     imagefolder_root = find_imagefolder_dataset_root(dataset_dir)
     dataset = CleanImageFolder(root=imagefolder_root, is_valid_file=_is_usable_image_file)
-    return get_split_indices(
-        len(dataset),
-        seed=seed,
-        train_fraction=train_fraction,
-        labels=dataset.targets,
-    )
+    return get_split_indices(len(dataset), seed=seed, labels=dataset.targets)
 
 
-def get_dataset_split_metadata(dataset_dir, seed=42, train_fraction=0.8):
+def get_dataset_split_metadata(dataset_dir, seed=42):
     """Return the stable split descriptor for either image or audio data."""
     audio_metadata = audio_pipeline.get_split_metadata(dataset_dir, seed=seed)
     if audio_metadata:
         return audio_metadata
-    return get_image_split_indices(dataset_dir, seed=seed, train_fraction=train_fraction)
+    return get_image_split_indices(dataset_dir, seed=seed)
 
 
 def get_dataset_metadata(dataset_dir=None):
@@ -302,15 +489,18 @@ def get_dataset_metadata(dataset_dir=None):
             }
         imagefolder_root = find_imagefolder_dataset_root(dataset_dir)
         dataset = CleanImageFolder(root=imagefolder_root, is_valid_file=_is_usable_image_file)
+        split = get_split_indices(len(dataset), labels=dataset.targets) if len(dataset) >= 3 else None
+        counts = torch.bincount(torch.tensor(dataset.targets, dtype=torch.long), minlength=len(dataset.classes)).tolist()
         return {
             "format": "imagefolder_classification",
             "modality": "image",
             "dataset_root": str(imagefolder_root),
             "class_names": list(dataset.classes),
             "class_to_idx": dict(dataset.class_to_idx),
+            "class_counts": dict(zip(dataset.classes, counts)),
             "num_classes": len(dataset.classes),
             "num_samples": len(dataset),
-            "splits": None,
+            "splits": {key: len(split[key]) for key in ("train", "valid", "test")} if split else None,
         }
 
     classes = [
@@ -330,7 +520,25 @@ def get_dataset_metadata(dataset_dir=None):
 
 
 # 2. Dataset & Preprocessing (Supports CIFAR-10 Fallback or Custom ImageFolder)
-def get_dataloaders(batch_size=64, dataset_dir=None, split_indices=None, seed=42, evaluation_split="valid"):
+def get_dataloaders(
+    batch_size=64,
+    dataset_dir=None,
+    split_indices=None,
+    seed=42,
+    evaluation_split="valid",
+    transfer=False,
+    image_size=DEFAULT_INPUT_SIZE,
+    augment="standard",
+):
+    """Return (train loader, evaluation loader, class count).
+
+    ``evaluation_split`` is "valid" for every development decision and "test"
+    only for the single final measurement of a locked model.
+    """
+    if evaluation_split not in {"valid", "test"}:
+        raise ValueError("evaluation_split must be 'valid' or 'test'")
+    train_transform = _image_transform(dataset_dir, train=True, transfer=transfer, image_size=image_size, augment=augment)
+    eval_transform = _image_transform(dataset_dir, train=False, transfer=transfer, image_size=image_size)
     if dataset_dir:
         if audio_pipeline.detect_audio_dataset(dataset_dir):
             return audio_pipeline.get_audio_dataloaders(
@@ -340,18 +548,10 @@ def get_dataloaders(batch_size=64, dataset_dir=None, split_indices=None, seed=42
                 seed=seed,
                 evaluation_split=evaluation_split,
             )
-        if evaluation_split not in {"valid", "test"}:
-            raise ValueError("evaluation_split must be 'valid' or 'test'")
         roboflow_root = find_roboflow_dataset_root(dataset_dir)
         if roboflow_root:
-            trainset = RoboflowClassificationDataset(
-                roboflow_root / "train",
-                transform=_image_transform(dataset_dir, train=True),
-            )
-            evaluation_set = RoboflowClassificationDataset(
-                roboflow_root / evaluation_split,
-                transform=_image_transform(dataset_dir, train=False),
-            )
+            trainset = RoboflowClassificationDataset(roboflow_root / "train", transform=train_transform)
+            evaluation_set = RoboflowClassificationDataset(roboflow_root / evaluation_split, transform=eval_transform)
             loader_generator = torch.Generator().manual_seed(seed)
             trainloader = torch.utils.data.DataLoader(
                 trainset,
@@ -371,26 +571,16 @@ def get_dataloaders(batch_size=64, dataset_dir=None, split_indices=None, seed=42
         # Custom Dataset Pipeline. Keep separate dataset objects so only the
         # training subset receives augmentation; evaluation must remain stable.
         imagefolder_root = find_imagefolder_dataset_root(dataset_dir)
-        train_dataset = CleanImageFolder(
-            root=imagefolder_root,
-            transform=_image_transform(dataset_dir, train=True),
-            is_valid_file=_is_usable_image_file,
-        )
-        evaluation_dataset = CleanImageFolder(
-            root=imagefolder_root,
-            transform=_image_transform(dataset_dir, train=False),
-            is_valid_file=_is_usable_image_file,
-        )
+        train_dataset = CleanImageFolder(root=imagefolder_root, transform=train_transform, is_valid_file=_is_usable_image_file)
+        evaluation_dataset = CleanImageFolder(root=imagefolder_root, transform=eval_transform, is_valid_file=_is_usable_image_file)
         num_classes = len(train_dataset.classes)
 
         # Reuse one deterministic split for every candidate in a search run.
-        split_indices = split_indices or get_split_indices(
-            len(train_dataset),
-            seed=seed,
-            labels=train_dataset.targets,
-        )
+        # Legacy two-way splits are regenerated so test never drives selection.
+        if not split_is_current(split_indices):
+            split_indices = get_split_indices(len(train_dataset), seed=seed, labels=train_dataset.targets)
         trainset = torch.utils.data.Subset(train_dataset, split_indices["train"])
-        testset = torch.utils.data.Subset(evaluation_dataset, split_indices["test"])
+        testset = torch.utils.data.Subset(evaluation_dataset, split_indices[evaluation_split])
 
         loader_generator = torch.Generator().manual_seed(seed)
         trainloader = torch.utils.data.DataLoader(
@@ -404,16 +594,18 @@ def get_dataloaders(batch_size=64, dataset_dir=None, split_indices=None, seed=42
         return trainloader, testloader, num_classes
         
     else:
-        # Fallback to CIFAR-10
-        transform_train = _image_transform(train=True)
-        transform_test = _image_transform(train=False)
-    
-        trainset = torchvision.datasets.CIFAR10(root='./data', train=True, download=True, transform=transform_train)
+        # Fallback to CIFAR-10: carve a fixed 5,000-image validation set out of
+        # the official training split so the official test set stays sealed.
+        cifar_train = torchvision.datasets.CIFAR10(root='./data', train=True, download=True, transform=train_transform)
+        full_eval = torchvision.datasets.CIFAR10(root='./data', train=True, download=True, transform=eval_transform)
+        order = torch.randperm(len(cifar_train), generator=torch.Generator().manual_seed(seed)).tolist()
+        trainset = torch.utils.data.Subset(cifar_train, order[5000:])
+        if evaluation_split == "valid":
+            evalset = torch.utils.data.Subset(full_eval, order[:5000])
+        else:
+            evalset = torchvision.datasets.CIFAR10(root='./data', train=False, download=True, transform=eval_transform)
         trainloader = torch.utils.data.DataLoader(trainset, batch_size=batch_size, shuffle=True, num_workers=0)
-    
-        testset = torchvision.datasets.CIFAR10(root='./data', train=False, download=True, transform=transform_test)
-        testloader = torch.utils.data.DataLoader(testset, batch_size=batch_size, shuffle=False, num_workers=0)
-    
+        testloader = torch.utils.data.DataLoader(evalset, batch_size=batch_size, shuffle=False, num_workers=0)
         return trainloader, testloader, 10
 
 
@@ -441,14 +633,86 @@ def _class_weights(dataset, num_classes):
     return weights
 
 # 3. Dynamic Candidate Generator (The Forge)
+def _activation(name):
+    return {"ReLU": nn.ReLU, "GELU": nn.GELU, "SiLU": nn.SiLU}[name]()
+
+
+class ResidualBlock(nn.Module):
+    """Two convolutions with an identity (or 1x1 projection) shortcut."""
+
+    def __init__(self, in_channels, out_channels, kernel, batch_norm, activation):
+        super().__init__()
+        padding = kernel // 2
+        norm = (lambda c: nn.BatchNorm2d(c)) if batch_norm else (lambda c: nn.Identity())
+        self.conv1 = nn.Conv2d(in_channels, out_channels, kernel, padding=padding)
+        self.bn1 = norm(out_channels)
+        self.act1 = _activation(activation)
+        self.conv2 = nn.Conv2d(out_channels, out_channels, kernel, padding=padding)
+        self.bn2 = norm(out_channels)
+        self.shortcut = (
+            nn.Identity() if in_channels == out_channels
+            else nn.Sequential(nn.Conv2d(in_channels, out_channels, 1), norm(out_channels))
+        )
+        self.act2 = _activation(activation)
+
+    def forward(self, x):
+        out = self.act1(self.bn1(self.conv1(x)))
+        out = self.bn2(self.conv2(out))
+        return self.act2(out + self.shortcut(x))
+
+
+class DepthwiseSeparableBlock(nn.Module):
+    """Depthwise k x k convolution followed by a 1x1 pointwise mix (edge-friendly)."""
+
+    def __init__(self, in_channels, out_channels, kernel, batch_norm, activation):
+        super().__init__()
+        self.depthwise = nn.Conv2d(in_channels, in_channels, kernel, padding=kernel // 2, groups=in_channels)
+        self.pointwise = nn.Conv2d(in_channels, out_channels, 1)
+        self.bn = nn.BatchNorm2d(out_channels) if batch_norm else nn.Identity()
+        self.act = _activation(activation)
+
+    def forward(self, x):
+        return self.act(self.bn(self.pointwise(self.depthwise(x))))
+
+
+# Audio models keep this many rows of the mel (frequency) axis through the final
+# pool. Averaging it away entirely makes the network blind to pitch: a 220 Hz hum
+# and a 3.5 kHz whistle produce the same features at different heights.
+AUDIO_FREQUENCY_BINS = 8
+
+
 class DynamicCNN(nn.Module):
-    def __init__(self, config, num_classes=10, in_channels=3):
+    def __init__(self, config, num_classes=10, in_channels=3, frequency_bins=1):
+        """``frequency_bins`` > 1 pools over time only and keeps that many frequency rows.
+
+        Images use 1 (global average pool), which keeps their state-dict layout unchanged.
+        """
         super(DynamicCNN, self).__init__()
+        self.frequency_bins = frequency_bins
         validate_config(config)
         layers = []
         current_channels = in_channels
-        
-        # Build Convolutional Layers dynamically based on config
+        block_type = config.get("block_type", "plain")
+
+        if block_type != "plain":
+            block_class = ResidualBlock if block_type == "residual" else DepthwiseSeparableBlock
+            for i in range(config["num_layers"]):
+                filters = config["filters"][i]
+                layers.append(block_class(
+                    current_channels, filters, config["kernel_sizes"][i],
+                    config.get("batch_norm", True), config.get("activation", "ReLU"),
+                ))
+                if config.get("pooling", True):
+                    layers.append(nn.MaxPool2d(2, 2))
+                if config.get("dropout", 0) > 0:
+                    layers.append(nn.Dropout2d(config["dropout"]))
+                current_channels = filters
+            self.features = nn.Sequential(*layers)
+            self.adaptive_pool = nn.AdaptiveAvgPool2d((frequency_bins, 1))
+            self.classifier = nn.Linear(current_channels * frequency_bins, num_classes)
+            return
+
+        # Plain blocks keep the original module layout so older checkpoints load unchanged.
         for i in range(config.get('num_layers', 2)):
             filters = config['filters'][i]
             kernel = config['kernel_sizes'][i]
@@ -475,12 +739,18 @@ class DynamicCNN(nn.Module):
 
         self.features = nn.Sequential(*layers)
         
-        # Adaptive pooling ensures output is exactly 1x1 per filter, eliminating shape math for the linear layer
-        self.adaptive_pool = nn.AdaptiveAvgPool2d((1, 1))
-        self.classifier = nn.Linear(current_channels, num_classes)
+        # Adaptive pooling fixes the output size, eliminating shape math for the linear layer:
+        # 1x1 per filter for images, frequency_bins x 1 per filter for audio.
+        self.adaptive_pool = nn.AdaptiveAvgPool2d((frequency_bins, 1))
+        self.classifier = nn.Linear(current_channels * frequency_bins, num_classes)
 
     def forward(self, x):
         x = self.features(x)
+        if x.shape[-2] < self.frequency_bins:
+            # Deep audio nets can pool 64 mel rows below frequency_bins. Adaptive pooling
+            # that grows one axis while shrinking the other fails on MPS, so repeat the
+            # rows first (what CPU adaptive pooling does anyway), then pool over time.
+            x = torch.nn.functional.interpolate(x, size=(self.frequency_bins, x.shape[-1]), mode="nearest")
         x = self.adaptive_pool(x)
         x = torch.flatten(x, 1)
         x = self.classifier(x)
@@ -493,18 +763,203 @@ def _dataset_modality(dataset_dir=None):
     return "image"
 
 
-def _build_model(config, num_classes, dataset_dir=None, use_transfer_learning=False, pretrained=False):
-    modality = _dataset_modality(dataset_dir)
-    if use_transfer_learning:
-        if modality != "image":
-            raise ValueError("The ResNet-18 baseline is available for image datasets only")
+def _build_transfer_model(transfer_model, num_classes, pretrained=False):
+    t_model = (transfer_model or "resnet18").lower()
+    if "mobilenet" in t_model:
+        weights = torchvision.models.MobileNet_V3_Small_Weights.DEFAULT if pretrained else None
+        model = torchvision.models.mobilenet_v3_small(weights=weights)
+        for p in model.parameters():
+            p.requires_grad = False
+        in_feat = model.classifier[3].in_features
+        model.classifier[3] = nn.Linear(in_feat, num_classes)
+        return model
+    elif "shuffle" in t_model:
+        weights = torchvision.models.ShuffleNet_V2_X0_5_Weights.DEFAULT if pretrained else None
+        model = torchvision.models.shufflenet_v2_x0_5(weights=weights)
+        for p in model.parameters():
+            p.requires_grad = False
+        in_feat = model.fc.in_features
+        model.fc = nn.Linear(in_feat, num_classes)
+        return model
+    elif "efficient" in t_model:
+        weights = torchvision.models.EfficientNet_B0_Weights.DEFAULT if pretrained else None
+        model = torchvision.models.efficientnet_b0(weights=weights)
+        for p in model.parameters():
+            p.requires_grad = False
+        in_feat = model.classifier[1].in_features
+        model.classifier[1] = nn.Linear(in_feat, num_classes)
+        return model
+    else:  # default to resnet18
         weights = torchvision.models.ResNet18_Weights.DEFAULT if pretrained else None
         model = torchvision.models.resnet18(weights=weights)
-        for parameter in model.parameters():
-            parameter.requires_grad = False
-        model.fc = nn.Linear(model.fc.in_features, num_classes)
+        for p in model.parameters():
+            p.requires_grad = False
+        in_feat = model.fc.in_features
+        model.fc = nn.Linear(in_feat, num_classes)
         return model
-    return DynamicCNN(config, num_classes=num_classes, in_channels=1 if modality == "audio" else 3)
+
+
+def _build_pretrained_candidate(config, num_classes, pretrained=True):
+    """An ImageNet backbone with a fresh dropout+linear head, frozen per ``finetune``.
+
+    ``pretrained=False`` builds the same graph without downloading weights; it is
+    used when a trained checkpoint is about to be loaded on top.
+    """
+    spec = PRETRAINED_BACKBONES[config["backbone"]]
+    weights = getattr(torchvision.models, spec["weights"]).DEFAULT if pretrained else None
+    model = getattr(torchvision.models, spec["builder"])(weights=weights)
+    dropout = float(config.get("dropout", 0.0))
+    name = config["backbone"]
+    if name.startswith("resnet"):
+        model.fc = nn.Sequential(nn.Dropout(dropout), nn.Linear(model.fc.in_features, num_classes))
+        last_stage = model.layer4
+    elif name.startswith("efficientnet"):
+        model.classifier = nn.Sequential(nn.Dropout(dropout), nn.Linear(model.classifier[1].in_features, num_classes))
+        last_stage = model.features[-2:]
+    elif name.startswith("mobilenet"):
+        model.classifier[2] = nn.Dropout(dropout)
+        model.classifier[3] = nn.Linear(model.classifier[3].in_features, num_classes)
+        last_stage = model.features[-3:]
+    elif name.startswith("convnext"):
+        model.classifier[2] = nn.Sequential(nn.Dropout(dropout), nn.Linear(model.classifier[2].in_features, num_classes))
+        last_stage = model.features[-2:]
+    else:  # pragma: no cover - registry and builder are kept in step
+        raise ValueError(f"No head adapter for backbone {name}")
+
+    finetune = config["finetune"]
+    for parameter in model.parameters():
+        parameter.requires_grad = finetune == "full"
+    if finetune == "last":
+        for parameter in last_stage.parameters():
+            parameter.requires_grad = True
+    for parameter in getattr(model, spec["head"]).parameters():
+        parameter.requires_grad = True
+    model.nf_head_prefix = spec["head"]  # plain attribute: lets the optimiser give the head its own learning rate
+    return model
+
+
+def _set_train_mode(model):
+    """model.train(), but frozen BatchNorm layers keep their ImageNet running statistics."""
+    model.train()
+    for module in model.modules():
+        if isinstance(module, nn.modules.batchnorm._BatchNorm):
+            if not any(parameter.requires_grad for parameter in module.parameters()):
+                module.eval()
+
+
+def _training_recipe(model, config, train_dataset, num_classes, epochs, phase):
+    """Criterion, optimiser, scheduler and a JSON description for one training run.
+
+    phase "proxy" keeps the original search recipe for scratch CNNs (Adam 1e-3,
+    no schedule) so older runs stay comparable; "final" is the full recipe.
+    Pretrained candidates always use their own genes.
+    """
+    class_weights = _class_weights(train_dataset, num_classes)
+    if is_pretrained_config(config):
+        learning_rate = config["learning_rate"]
+        prefix = getattr(model, "nf_head_prefix", "")
+        head, body = [], []
+        for name, parameter in model.named_parameters():
+            if parameter.requires_grad:
+                (head if name.startswith(prefix + ".") else body).append(parameter)
+        groups = [{"params": head, "lr": learning_rate}]
+        if body:
+            groups.append({"params": body, "lr": learning_rate * BACKBONE_LR_SCALE})
+        optimizer = optim.AdamW(groups, weight_decay=1e-4)
+        scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
+        label_smoothing = float(config.get("label_smoothing", 0.0))
+        criterion = nn.CrossEntropyLoss(weight=class_weights.to(device), label_smoothing=label_smoothing)
+        description = {
+            "optimizer": "AdamW",
+            "learning_rate": learning_rate,
+            "backbone_learning_rate": learning_rate * BACKBONE_LR_SCALE if body else None,
+            "weight_decay": 1e-4,
+            "scheduler": "CosineAnnealingLR",
+            "loss": "class-weighted cross-entropy" + (f", label smoothing {label_smoothing}" if label_smoothing else ""),
+            "augment": config.get("augment", "standard"),
+            "finetune": config["finetune"],
+            "backbone": config["backbone"],
+        }
+    elif phase == "proxy":
+        optimizer = optim.Adam([p for p in model.parameters() if p.requires_grad], lr=0.001)
+        scheduler = None
+        criterion = nn.CrossEntropyLoss(weight=class_weights.to(device))
+        description = {"optimizer": "Adam", "learning_rate": 0.001, "scheduler": None, "loss": "class-weighted cross-entropy"}
+    else:
+        learning_rate = 0.003
+        optimizer = optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=learning_rate, weight_decay=1e-4)
+        scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
+        label_smoothing = float((config or {}).get("label_smoothing", 0.0))
+        criterion = nn.CrossEntropyLoss(weight=class_weights.to(device), label_smoothing=label_smoothing)
+        description = {"optimizer": "AdamW", "learning_rate": learning_rate, "weight_decay": 1e-4, "scheduler": "CosineAnnealingLR",
+                       "loss": "class-weighted cross-entropy" + (f", label smoothing {label_smoothing}" if label_smoothing else "")}
+        if (config or {}).get("augment", "standard") != "standard":
+            description["augment"] = config["augment"]
+        if (config or {}).get("mixup"):
+            description["mixup_cutmix"] = config["mixup"]
+    description["class_weights"] = [round(w, 4) for w in class_weights.tolist()]
+    return criterion, optimizer, scheduler, description
+
+
+def _loader_options(config, use_transfer_learning=False):
+    """Image size, ImageNet preprocessing and augmentation for a config (or a fixed transfer baseline)."""
+    if use_transfer_learning:
+        return {"transfer": True, "image_size": TRANSFER_INPUT_SIZE, "augment": "standard"}
+    if is_pretrained_config(config):
+        return {"transfer": True, "image_size": input_size_for(config), "augment": config.get("augment", "standard")}
+    return {"transfer": False, "image_size": input_size_for(config), "augment": (config or {}).get("augment", "standard")}
+
+
+def _checkpoint_frequency_bins(config, state_dict):
+    """Frequency rows an audio checkpoint was trained with, read from its classifier shape.
+
+    Audio checkpoints saved before frequency-aware pooling have one row.
+    """
+    if not state_dict or "classifier.weight" not in state_dict:
+        return AUDIO_FREQUENCY_BINS
+    last_filters = config["filters"][config.get("num_layers", len(config["filters"])) - 1]
+    return max(1, state_dict["classifier.weight"].shape[1] // last_filters)
+
+
+class SpectrogramBackbone(nn.Module):
+    """Lets an ImageNet CNN read a log-mel spectrogram.
+
+    The (1, mels, frames) spectrogram is resized to ``input_size`` square and
+    copied into three channels. The clips are already normalised per clip to
+    zero mean and unit variance, which is what ImageNet-normalised inputs look
+    like, so no further scaling is applied. This is the usual way pretrained
+    vision models are transferred to sound classification.
+    """
+
+    def __init__(self, backbone, input_size):
+        super().__init__()
+        self.backbone = backbone
+        self.input_size = int(input_size)
+        if hasattr(backbone, "nf_head_prefix"):
+            self.nf_head_prefix = f"backbone.{backbone.nf_head_prefix}"
+
+    def forward(self, x):
+        x = torch.nn.functional.interpolate(x, size=(self.input_size, self.input_size), mode="bilinear", align_corners=False)
+        return self.backbone(x.expand(-1, 3, -1, -1))
+
+
+def _build_model(config, num_classes, dataset_dir=None, use_transfer_learning=False, transfer_model="resnet18", pretrained=False, state_dict=None):
+    """``state_dict``: pass a checkpoint being loaded so audio models rebuild with its pooling layout.
+
+    On audio data, pretrained candidates and transfer baselines are wrapped in
+    SpectrogramBackbone; scratch DynamicCNNs read the 1-channel spectrogram directly.
+    """
+    modality = _dataset_modality(dataset_dir)
+    if is_pretrained_config(config) and not use_transfer_learning:
+        model = _build_pretrained_candidate(config, num_classes, pretrained=pretrained)
+        return SpectrogramBackbone(model, input_size_for(config)) if modality == "audio" else model
+    if use_transfer_learning:
+        model = _build_transfer_model(transfer_model, num_classes, pretrained=pretrained)
+        return SpectrogramBackbone(model, TRANSFER_INPUT_SIZE) if modality == "audio" else model
+    if modality == "audio":
+        frequency_bins = _checkpoint_frequency_bins(config, state_dict) if state_dict is not None else AUDIO_FREQUENCY_BINS
+        return DynamicCNN(config, num_classes=num_classes, in_channels=1, frequency_bins=frequency_bins)
+    return DynamicCNN(config, num_classes=num_classes, in_channels=3)
 
 # 4. Proxy Trainer & Judge
 def classification_metrics(labels, predictions, num_classes, probabilities=None):
@@ -570,25 +1025,25 @@ def evaluate_candidate(config, epochs=3, dataset_dir=None, seed=42, split_indice
     print(f"\n--- Testing Candidate Architecture ---")
     validate_config(config)
     set_random_seed(seed)
+    # Candidates are ranked on the validation split only; test stays sealed.
     trainloader, testloader, num_classes = get_dataloaders(
         dataset_dir=dataset_dir,
         split_indices=split_indices,
         seed=seed,
+        evaluation_split="valid",
+        **_loader_options(config),
     )
-    model = _build_model(config, num_classes, dataset_dir=dataset_dir).to(device)
-    
-    criterion = nn.CrossEntropyLoss(
-        weight=_class_weights(trainloader.dataset, num_classes).to(device),
-    )
-    optimizer = optim.Adam(model.parameters(), lr=0.001)
-    
-    # Calculate Parameters
-    total_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    
+    model = _build_model(config, num_classes, dataset_dir=dataset_dir, pretrained=is_pretrained_config(config)).to(device)
+    criterion, optimizer, scheduler, recipe = _training_recipe(model, config, trainloader.dataset, num_classes, epochs, phase="proxy")
+
+    # Model size counts every weight that ships, frozen or not.
+    total_params = sum(p.numel() for p in model.parameters())
+    trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+
     # Training Loop (Proxy Budget)
     start_time = time.time()
     for epoch in range(epochs):
-        model.train()
+        _set_train_mode(model)
         for inputs, labels in trainloader:
             inputs, labels = inputs.to(device), labels.to(device)
             optimizer.zero_grad()
@@ -596,6 +1051,8 @@ def evaluate_candidate(config, epochs=3, dataset_dir=None, seed=42, split_indice
             loss = criterion(outputs, labels)
             loss.backward()
             optimizer.step()
+        if scheduler:
+            scheduler.step()
     training_time = time.time() - start_time
     
     # Evaluation
@@ -622,6 +1079,10 @@ def evaluate_candidate(config, epochs=3, dataset_dir=None, seed=42, split_indice
     return {
         **metrics,
         "parameters": total_params,
+        "trainable_parameters": trainable_params,
+        "family": "pretrained" if is_pretrained_config(config) else "scratch",
+        "proxy_epochs": epochs,
+        "recipe": {key: value for key, value in recipe.items() if key != "class_weights"},
         "training_time_seconds": training_time,
         "inference_latency_seconds": inference_time,
         "inference_latency_per_sample_seconds": inference_time / max(1, len(all_labels)),
@@ -630,165 +1091,203 @@ def evaluate_candidate(config, epochs=3, dataset_dir=None, seed=42, split_indice
         "config_hash": config_hash(config),
     }
 
-# 5. Full Trainer (To achieve >90% accuracy)
+# 5. Full Trainer
+def _run_eval(model, loader, num_classes):
+    model.eval()
+    labels, predictions, probabilities = [], [], []
+    with torch.no_grad():
+        for inputs, batch_labels in loader:
+            outputs = model(inputs.to(device))
+            batch_probabilities = torch.softmax(outputs, dim=1)
+            labels.extend(batch_labels.tolist())
+            predictions.extend(batch_probabilities.argmax(dim=1).cpu().tolist())
+            probabilities.extend(batch_probabilities.cpu().tolist())
+    return classification_metrics(labels, predictions, num_classes, probabilities), len(labels)
+
+
 def full_train(
     config,
-    epochs=50,
+    epochs=30,
     st_callback=None,
     dataset_dir=None,
     use_transfer_learning=False,
+    transfer_model="resnet18",
     seed=42,
     weights_path="best_model_weights.pth",
     metadata_path="best_model_metadata.json",
+    patience=8,
+    split_indices=None,
 ):
-    print(f"\n--- Starting Full Deep Training for {epochs} Epochs ---")
+    """Train from fresh weights with validation-only model selection.
+
+    Protocol (matches docs/neuroforge-ultimate-plan section 08):
+      * train split  -> weight updates
+      * valid split  -> checkpoint choice (macro F1, accuracy tie-break) and early stopping
+      * test split   -> evaluated exactly once on the locked checkpoint
+    """
+    print(f"\n--- Starting full training for up to {epochs} epochs ---")
     set_random_seed(seed)
-    trainloader, testloader, num_classes = get_dataloaders(
-        batch_size=128,
+    loader_options = _loader_options(config, use_transfer_learning)
+    trainloader, validloader, num_classes = get_dataloaders(
+        batch_size=64,
         dataset_dir=dataset_dir,
+        split_indices=split_indices,
         seed=seed,
+        evaluation_split="valid",
+        **loader_options,
     )
-    
-    if use_transfer_learning:
-        print("Using Pretrained ResNet18 for Transfer Learning...")
-        model = _build_model(
-            config,
-            num_classes,
-            dataset_dir=dataset_dir,
-            use_transfer_learning=True,
-            pretrained=True,
-        ).to(device)
-    else:
-        model = _build_model(config, num_classes, dataset_dir=dataset_dir).to(device)
-    
-    criterion = nn.CrossEntropyLoss(
-        weight=_class_weights(trainloader.dataset, num_classes).to(device),
-    )
-    # Using AdamW with weight decay for better regularization
-    optimizer = optim.AdamW(model.parameters(), lr=0.003, weight_decay=1e-4)
-    # Cosine Annealing Learning Rate Scheduler helps push accuracy in later epochs
-    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
-    
-    best_accuracy = -1.0
-    best_metrics = None
-    
-    for epoch in range(epochs):
-        epoch_start = time.time()
-        model.train()
-        running_loss = 0.0
-        train_correct = 0
-        train_total = 0
-        
-        for inputs, labels in trainloader:
-            inputs, labels = inputs.to(device), labels.to(device)
-            optimizer.zero_grad()
-            outputs = model(inputs)
-            loss = criterion(outputs, labels)
-            loss.backward()
-            optimizer.step()
-            running_loss += loss.item()
-            
-            _, predicted = torch.max(outputs.data, 1)
-            train_total += labels.size(0)
-            train_correct += (predicted == labels).sum().item()
-            
-        train_accuracy = 100 * train_correct / train_total
-        scheduler.step()
-        
-        # Validation Phase
-        model.eval()
-        validation_labels = []
-        validation_predictions = []
-        validation_probabilities = []
-        with torch.no_grad():
-            for inputs, batch_labels in testloader:
-                inputs, batch_labels = inputs.to(device), batch_labels.to(device)
-                outputs = model(inputs)
-                batch_probabilities = torch.softmax(outputs, dim=1)
-                _, predicted = torch.max(batch_probabilities.data, 1)
-                validation_labels.extend(batch_labels.detach().cpu().tolist())
-                validation_predictions.extend(predicted.detach().cpu().tolist())
-                validation_probabilities.extend(batch_probabilities.detach().cpu().tolist())
-
-        validation_metrics = classification_metrics(
-            validation_labels,
-            validation_predictions,
-            num_classes,
-            validation_probabilities,
-        )
-        val_accuracy = validation_metrics["accuracy"]
-        
-        epoch_time = time.time() - epoch_start
-        eta_seconds = epoch_time * (epochs - epoch - 1)
-        mins, secs = divmod(int(eta_seconds), 60)
-        eta_str = f"{mins}m {secs}s"
-        
-        print(f"Epoch [{epoch+1}/{epochs}] | Loss: {running_loss/len(trainloader):.4f} | Train Acc: {train_accuracy:.2f}% | Val Acc: {val_accuracy:.2f}% | ETA: {eta_str}")
-        
-        if st_callback:
-            st_callback({
-                "epoch": epoch + 1,
-                "total_epochs": epochs,
-                "train_acc": train_accuracy,
-                "val_acc": val_accuracy,
-                "val_precision": validation_metrics["precision"],
-                "val_recall": validation_metrics["recall"],
-                "val_f1": validation_metrics["f1"],
-                "eta": eta_str,
-            })
-        
-        # Checkpoint the best model weights
-        if val_accuracy > best_accuracy:
-            best_accuracy = val_accuracy
-            best_metrics = validation_metrics
-            torch.save(model.state_dict(), weights_path)
-            print(f"  -> New best model saved! ({best_accuracy:.2f}%)")
-
-            existing_metadata = {}
-            if os.path.exists(metadata_path):
-                with open(metadata_path) as handle:
-                    existing_metadata = json.load(handle)
-            existing_metadata.update({
-                "schema_version": 1,
-                "num_classes": num_classes,
-                "class_names": get_dataset_metadata(dataset_dir)["class_names"],
-                "config_hash": config_hash(config),
-                "training_mode": "transfer_learning_resnet18" if use_transfer_learning else "dynamic_cnn",
-                "seed": seed,
-                "epochs": epochs,
-                "best_metrics": {
-                    key: best_metrics[key]
-                    for key in ("accuracy", "precision", "recall", "f1", "mse", "rmse")
-                },
-                "dataset": get_dataset_metadata(dataset_dir),
-                "weights_path": weights_path,
-            })
-            with open(metadata_path, "w") as handle:
-                json.dump(existing_metadata, handle, indent=2)
-            
-    print(f"\n✅ Full Training Complete. Best Validation Accuracy: {best_accuracy:.2f}%")
-
-    # Evaluate the best checkpoint on the held-out test split and persist it
-    # separately from the validation metrics shown during training.
-    held_out_test_metrics = evaluate_checkpoint(
+    pretrained_candidate = is_pretrained_config(config) and not use_transfer_learning
+    model = _build_model(
         config,
         num_classes,
         dataset_dir=dataset_dir,
-        evaluation_split="test",
         use_transfer_learning=use_transfer_learning,
-        weights_path=weights_path,
-        seed=seed,
-    )
-    existing_metadata = {}
-    if os.path.exists(metadata_path):
-        with open(metadata_path) as handle:
-            existing_metadata = json.load(handle)
-    existing_metadata["held_out_test_metrics"] = held_out_test_metrics
-    existing_metadata["training_complete"] = True
-    with open(metadata_path, "w") as handle:
-        json.dump(existing_metadata, handle, indent=2)
+        transfer_model=transfer_model,
+        pretrained=use_transfer_learning or pretrained_candidate,
+    ).to(device)
 
-    return best_accuracy
+    # Fixed transfer baselines keep their original recipe (frozen backbone, AdamW 3e-3);
+    # scratch CNNs may carry optional recipe genes (augment, label_smoothing, mixup).
+    recipe_config = {} if use_transfer_learning else config
+    mix_batch, mix_probability = None, 0.0
+    if not use_transfer_learning and not pretrained_candidate and config.get("mixup"):
+        from torchvision.transforms import v2 as transforms_v2
+        mix_batch = transforms_v2.RandomChoice([
+            transforms_v2.MixUp(alpha=0.2, num_classes=num_classes),
+            transforms_v2.CutMix(alpha=1.0, num_classes=num_classes),
+        ])
+        mix_probability = float(config["mixup"])
+    criterion, optimizer, scheduler, recipe = _training_recipe(model, recipe_config, trainloader.dataset, num_classes, epochs, phase="final")
+
+    best_key = None
+    best_epoch = 0
+    best_valid_metrics = None
+    curve = []
+    epochs_without_improvement = 0
+    started = time.time()
+
+    for epoch in range(1, epochs + 1):
+        epoch_start = time.time()
+        _set_train_mode(model)
+        running_loss, train_correct, train_total = 0.0, 0, 0
+        for inputs, labels in trainloader:
+            inputs, labels = inputs.to(device), labels.to(device)
+            targets = labels
+            if mix_batch is not None and torch.rand(1).item() < mix_probability:
+                inputs, targets = mix_batch(inputs, labels)
+            optimizer.zero_grad()
+            outputs = model(inputs)
+            loss = criterion(outputs, targets)
+            loss.backward()
+            optimizer.step()
+            running_loss += loss.item()
+            train_total += labels.size(0)
+            train_correct += (outputs.argmax(dim=1) == labels).sum().item()
+        scheduler.step()
+
+        valid_metrics, _ = _run_eval(model, validloader, num_classes)
+        train_accuracy = 100 * train_correct / max(1, train_total)
+        key = (round(valid_metrics["f1"], 4), round(valid_metrics["accuracy"], 4))
+        improved = best_key is None or key > best_key
+        curve.append({
+            "epoch": epoch,
+            "train_loss": running_loss / max(1, len(trainloader)),
+            "train_accuracy": train_accuracy,
+            "valid_accuracy": valid_metrics["accuracy"],
+            "valid_f1": valid_metrics["f1"],
+        })
+        eta = int((time.time() - epoch_start) * (epochs - epoch))
+        print(
+            f"Epoch [{epoch}/{epochs}] loss {curve[-1]['train_loss']:.4f} | train {train_accuracy:.1f}% "
+            f"| valid acc {valid_metrics['accuracy']:.1f}% f1 {valid_metrics['f1']:.1f}%"
+            + ("  <- best" if improved else "")
+        )
+        if st_callback:
+            st_callback({
+                "epoch": epoch,
+                "total_epochs": epochs,
+                "train_acc": train_accuracy,
+                "val_acc": valid_metrics["accuracy"],
+                "val_precision": valid_metrics["precision"],
+                "val_recall": valid_metrics["recall"],
+                "val_f1": valid_metrics["f1"],
+                "eta": f"{eta // 60}m {eta % 60}s",
+            })
+        if improved:
+            best_key, best_epoch, best_valid_metrics = key, epoch, valid_metrics
+            epochs_without_improvement = 0
+            torch.save(model.state_dict(), weights_path)
+        else:
+            epochs_without_improvement += 1
+            if patience and epochs_without_improvement >= patience:
+                print(f"Early stopping: no validation F1 gain for {patience} epochs.")
+                break
+
+    # Lock the best validation checkpoint, then open the sealed test split once.
+    model.load_state_dict(torch.load(weights_path, map_location=device, weights_only=True))
+    _, testloader, _ = get_dataloaders(
+        batch_size=64,
+        dataset_dir=dataset_dir,
+        split_indices=split_indices,
+        seed=seed,
+        evaluation_split="test",
+        **loader_options,
+    )
+    test_start = time.time()
+    test_metrics, test_count = _run_eval(model, testloader, num_classes)
+    test_elapsed = time.time() - test_start
+    test_metrics.update({
+        "split": "test",
+        "sample_count": test_count,
+        "inference_latency_seconds": test_elapsed,
+        "inference_latency_per_sample_seconds": test_elapsed / max(1, test_count),
+    })
+
+    dataset_metadata = get_dataset_metadata(dataset_dir)
+    metadata = {
+        "schema_version": 2,
+        "num_classes": num_classes,
+        "class_names": dataset_metadata["class_names"],
+        "config": copy.deepcopy(config),
+        "trained_config": copy.deepcopy(config),
+        "config_hash": config_hash(config),
+        "training_mode": f"transfer_learning_{transfer_model}" if use_transfer_learning else ("neuroforge_pretrained" if pretrained_candidate else "dynamic_cnn"),
+        "transfer_model": transfer_model if use_transfer_learning else None,
+        "family": "pretrained" if pretrained_candidate else ("transfer_baseline" if use_transfer_learning else "scratch"),
+        "backbone": config.get("backbone") if pretrained_candidate else None,
+        "seed": seed,
+        "epochs": epochs,
+        "epochs_run": len(curve),
+        "best_epoch": best_epoch,
+        "parameters": sum(p.numel() for p in model.parameters()),
+        "trainable_parameters": sum(p.numel() for p in model.parameters() if p.requires_grad),
+        "training_seconds": time.time() - started,
+        "device": str(device),
+        "training": {
+            **recipe,
+            "selection_rule": "best validation macro F1 (accuracy tie-break)",
+            "early_stopping_patience": patience,
+        },
+        "evaluation_protocol": "train -> weights; valid -> checkpoint + early stopping; test -> evaluated once on the locked checkpoint",
+        "preprocessing": preprocessing_descriptor(recipe_config or (config if not use_transfer_learning else None), dataset_dir, transfer=use_transfer_learning),
+        "best_metrics": {k: best_valid_metrics[k] for k in ("accuracy", "precision", "recall", "f1", "mse", "rmse")},
+        "validation_metrics": best_valid_metrics,
+        "held_out_test_metrics": test_metrics,
+        "learning_curve": curve,
+        "dataset": dataset_metadata,
+        "weights_path": str(weights_path),
+        "training_complete": True,
+    }
+    temporary_path = f"{metadata_path}.tmp"
+    with open(temporary_path, "w") as handle:
+        json.dump(metadata, handle, indent=2)
+    os.replace(temporary_path, metadata_path)
+
+    print(
+        f"\nTraining complete. Best epoch {best_epoch}: valid acc {best_valid_metrics['accuracy']:.2f}% / F1 {best_valid_metrics['f1']:.2f}%"
+        f" | test acc {test_metrics['accuracy']:.2f}% / F1 {test_metrics['f1']:.2f}% (n={test_count})"
+    )
+    return best_valid_metrics["accuracy"]
 
 # 6. Live Inference
 def evaluate_checkpoint(
@@ -797,6 +1296,7 @@ def evaluate_checkpoint(
     dataset_dir=None,
     evaluation_split="test",
     use_transfer_learning=False,
+    transfer_model="resnet18",
     weights_path="best_model_weights.pth",
     seed=42,
 ):
@@ -807,18 +1307,14 @@ def evaluate_checkpoint(
             num_classes,
             dataset_dir=dataset_dir,
             use_transfer_learning=True,
+            transfer_model=transfer_model,
             pretrained=False,
         )
-        expected_key = "fc.weight"
+        state_dict = torch.load(weights_path, map_location=device, weights_only=True)
     else:
-        model = _build_model(config, num_classes, dataset_dir=dataset_dir)
-        expected_key = "classifier.weight"
+        state_dict = torch.load(weights_path, map_location=device, weights_only=True)
+        model = _build_model(config, num_classes, dataset_dir=dataset_dir, state_dict=state_dict)
 
-    state_dict = torch.load(weights_path, map_location=device, weights_only=True)
-    if expected_key not in state_dict:
-        raise ValueError(f"Checkpoint is incompatible with the selected model in {weights_path}")
-    if state_dict[expected_key].shape[0] != num_classes:
-        raise ValueError(f"Checkpoint output classes do not match num_classes={num_classes}")
     model.load_state_dict(state_dict)
     model = model.to(device)
     model.eval()
@@ -828,6 +1324,7 @@ def evaluate_checkpoint(
         dataset_dir=dataset_dir,
         seed=seed,
         evaluation_split=evaluation_split,
+        **_loader_options(config, use_transfer_learning),
     )
     if detected_classes != num_classes:
         raise ValueError("Dataset class count does not match the saved model")
@@ -918,13 +1415,14 @@ def predict_audio_distribution(audio_bytes, config, num_classes, weights_path="b
     """Return all class probabilities and feature shape for an audio upload."""
     if _dataset_modality(dataset_dir) != "audio":
         raise ValueError("The selected dataset is not an audio dataset")
-    model = _build_model(config, num_classes, dataset_dir=dataset_dir).to(device)
+    # Decode first: an unreadable upload is rejected before any model work.
+    feature_tensor = audio_pipeline.audio_sample_from_bytes(audio_bytes)
     state_dict = torch.load(weights_path, map_location=device, weights_only=True)
-    if "classifier.weight" not in state_dict:
-        raise ValueError("The saved checkpoint is not a DynamicCNN audio checkpoint")
+    # Scratch CNNs and pretrained spectrogram backbones both load here; a mismatched
+    # checkpoint fails in load_state_dict with the exact missing/unexpected keys.
+    model = _build_model(config, num_classes, dataset_dir=dataset_dir, state_dict=state_dict).to(device)
     model.load_state_dict(state_dict)
     model.eval()
-    feature_tensor = audio_pipeline.audio_sample_from_bytes(audio_bytes)
     with torch.no_grad():
         probabilities = torch.nn.functional.softmax(model(feature_tensor.unsqueeze(0).to(device))[0], dim=0)
     return probabilities.cpu(), list(feature_tensor.shape)
