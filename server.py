@@ -338,6 +338,140 @@ TIER_RULE = ("S: best, or tied with the best within measurement noise · A: with
              "B: within 15 · C: within 30 · D: further · tie = gap under 1.96 standard errors of the two test scores")
 
 
+# Who designed each pretrained network the search can build on, and which baseline is the
+# same network trained the standard way (so a card can say what the search added).
+BACKBONE_ORIGINS = {
+    "resnet18": ("Microsoft Research", 2015, "resnet18"),
+    "efficientnet_b0": ("Google", 2019, "efficientnet_b0"),
+    "mobilenet_v3_small": ("Google", 2019, "mobilenet_v3"),
+    "resnet50": ("Microsoft Research", 2015, None),
+    "convnext_tiny": ("Meta AI", 2022, None),
+    "efficientnet_v2_s": ("Google", 2021, None),
+}
+FINETUNE_WORDS = {
+    "head": "kept the pretrained layers frozen and trained only a new final layer",
+    "last": "retrained the last stage and a new final layer, kept the rest frozen",
+    "full": "retrained every layer",
+}
+
+
+def _model_origin(config, field, ours_acc, sample_count, num_classes):
+    """Plain-language provenance: designed by NEUROFORGE, or built on someone else's network."""
+    config = config or {}
+    if neuroforge_core.is_pretrained_config(config):
+        backbone = config.get("backbone")
+        label = neuroforge_core.backbone_label(config)
+        author, year, baseline_kind = BACKBONE_ORIGINS.get(backbone, ("an outside lab", None, None))
+        made_by = f"{author}, {year}" if year else author
+        recipe = [
+            f"Retraining: {FINETUNE_WORDS.get(config.get('finetune'), config.get('finetune'))}",
+            f"Input size: {config.get('input_size')} px",
+            f"Learning rate: {config.get('learning_rate')}",
+            f"Augmentation: {config.get('augment')}",
+            f"Label smoothing: {config.get('label_smoothing')} · dropout: {config.get('dropout')}",
+        ]
+        same = None
+        if baseline_kind:
+            row = next((r for r in field if r.get("kind") == baseline_kind), None)
+            if row:
+                delta = ours_acc - row["accuracy"]
+                margin = _noise_margin(ours_acc, row["accuracy"], sample_count)
+                same = {
+                    "label": row["label"], "accuracy": row["accuracy"], "delta": round(delta, 2),
+                    "verdict": "better" if delta > margin else "worse" if -delta > margin else "tied",
+                }
+        return {
+            "kind": "built_on",
+            "designed_by_neuroforge": False,
+            "outside_weights": True,
+            "base": label,
+            "base_made_by": made_by,
+            "headline": f"Built on {label} ({made_by})",
+            "summary": (
+                f"The network design is {label}, made by {author}. It started from weights pretrained on "
+                f"ImageNet (1.2 million photos) and NEUROFORGE's search chose how to retrain it on this dataset. "
+                f"The recipe is NEUROFORGE's; the network is not."
+            ),
+            "details": recipe,
+            "same_network_baseline": same,
+        }
+
+    filters = config.get("filters") or []
+    kernels = config.get("kernel_sizes") or []
+    block = config.get("block_type") or "plain"
+    block_words = {"plain": "plain convolution", "residual": "residual (skip-connection)", "depthwise": "depthwise-separable"}
+    layers = [
+        f"Layer {i + 1}: {f} filters, {k}×{k}, {block_words.get(block, block)}"
+        for i, (f, k) in enumerate(zip(filters, kernels or [3] * len(filters)))
+    ]
+    extras = ", ".join(part for part in (
+        "batch norm" if config.get("batch_norm") else None,
+        f"{config.get('activation')} activation" if config.get("activation") else None,
+        "pooling between layers" if config.get("pooling") else None,
+        f"dropout {config.get('dropout')}" if config.get("dropout") else None,
+    ) if part)
+    return {
+        "kind": "designed",
+        "designed_by_neuroforge": True,
+        "outside_weights": False,
+        "base": None,
+        "base_made_by": None,
+        "headline": "Designed and trained by NEUROFORGE",
+        "summary": (
+            f"A {len(filters)}-layer convolutional network whose shape NEUROFORGE's search chose for this dataset. "
+            f"Every weight was learned from random starting values on this dataset alone: "
+            f"no pretrained weights and no outside network."
+        ),
+        "details": layers + ([f"Then: {extras}, a final layer for {num_classes} classes"] if extras else []),
+        "same_network_baseline": None,
+    }
+
+
+def _input_spec(preprocessing):
+    """Describe what the model expects as input, in one sentence."""
+    p = preprocessing or {}
+    if p.get("modality") == "audio":
+        text = (f"Mono audio at {p.get('sample_rate')} Hz, {p.get('clip_seconds'):g} s clips, turned into a "
+                f"{p.get('n_mels')}-band log-mel spectrogram")
+        return text + (f"; {p['backbone_input']}" if p.get("backbone_input") else "")
+    if p.get("center_crop"):
+        return (f"RGB image, short side resized to {p.get('resize')} px, centre-cropped to {p.get('center_crop')} px, "
+                f"ImageNet mean/std normalisation")
+    size = p.get("resize") or ["?", "?"]
+    return f"RGB image resized to {size[0]}×{size[1]} px, pixel values scaled to −1…1"
+
+
+def _load_snippet(bundle_id, preprocessing, dataset_path):
+    audio = (preprocessing or {}).get("modality") == "audio"
+    if audio:
+        # Audio models rebuild from the dataset folder (it tells _build_model the input is a spectrogram).
+        build = f"model = _build_model(config, num_classes=len(labels), dataset_dir=\"{dataset_path}\", state_dict=state)\n"
+        prep = ("from audio_pipeline import audio_sample_from_bytes\n"
+                "x = audio_sample_from_bytes(open(\"clip.wav\", \"rb\").read()).unsqueeze(0).to(device)\n")
+    else:
+        build = "model = _build_model(config, num_classes=len(labels), state_dict=state)\n"
+        prep = ("from PIL import Image\nfrom neuroforge_core import inference_transform\n"
+                "x = inference_transform(config)(Image.open(\"photo.jpg\").convert(\"RGB\")).unsqueeze(0).to(device)\n")
+    return (
+        f"# {bundle_id}\n"
+        "# Needs neuroforge_core.py from this repo (it rebuilds the network); the bundle holds every weight.\n"
+        "import json, torch\n"
+        "from neuroforge_core import _build_model\n\n"
+        "bundle = \"path/to/unzipped-bundle\"\n"
+        "config = json.load(open(f\"{bundle}/config.json\"))\n"
+        "labels = json.load(open(f\"{bundle}/labels.json\"))\n"
+        "device = torch.device(\"mps\" if torch.backends.mps.is_available() else \"cpu\")\n"
+        "state = torch.load(f\"{bundle}/weights.pth\", map_location=device, weights_only=True)\n"
+        + build +
+        "model.load_state_dict(state)\n"
+        "model.to(device).eval()\n\n"
+        + prep +
+        "with torch.no_grad():\n"
+        "    probs = model(x).softmax(dim=1)[0]\n"
+        "print(labels[int(probs.argmax())], f\"{float(probs.max()):.1%}\")\n"
+    )
+
+
 def _tier(rank, gap):
     if rank == 1:
         return "S"
@@ -432,7 +566,7 @@ def list_neuroforge_models():
             {"label": BASELINE_LABELS.get(kind, kind), "accuracy": r["test"]["accuracy"],
              "parameters": r["metrics"].get("parameters"), "is_neuroforge": False,
              "bundle_id": r["metrics"].get("bundle_id") or f"{r['bundle'].parent.name}/{r['bundle'].name}",
-             "f1": r["test"].get("f1"), "pretrained": kind != "manual_cnn"}
+             "f1": r["test"].get("f1"), "pretrained": kind != "manual_cnn", "kind": kind}
             for kind, r in best_by_kind.items()
         ]
         field.sort(key=lambda row: -row["accuracy"])
@@ -463,6 +597,8 @@ def list_neuroforge_models():
         last = pick["lineage"][-1] if pick["lineage"] else {}
         config = metrics.get("trained_config") or metrics.get("config") or {}
         latency = pick["test"].get("inference_latency_per_sample_seconds")
+        preprocessing = load_json(pick["bundle"] / "preprocessing.json") or neuroforge_core.preprocessing_descriptor(config, root)
+        dataset_path = str(Path(root).relative_to(PROJECT_ROOT)) if Path(root).is_relative_to(PROJECT_ROOT) else root
         cards.append({
             "name": name,
             "bundle_id": bundle_id,
@@ -470,7 +606,7 @@ def list_neuroforge_models():
             "serving": bundle_id == active_bundle,
             "dataset": Path(root).name,
             "dataset_root": root,
-            "dataset_path": str(Path(root).relative_to(PROJECT_ROOT)) if Path(root).is_relative_to(PROJECT_ROOT) else root,
+            "dataset_path": dataset_path,
             "dataset_available": Path(root).is_dir(),
             "dataset_format": dataset.get("format"),
             "dataset_samples": dataset.get("num_samples"),
@@ -503,6 +639,9 @@ def list_neuroforge_models():
             "gap_to_leader": round(gap, 2) if ranked else None,
             "field": field if ranked else [],
             "neuroforge_models_on_dataset": len(ours),
+            "origin": _model_origin(config, field, ours_acc, sample_count, metrics.get("num_classes") or dataset.get("num_classes")),
+            "input_spec": _input_spec(preprocessing),
+            "load_snippet": _load_snippet(bundle_id, preprocessing, dataset_path),
         })
     cards.sort(key=lambda card: (not card["serving"], card["dataset"]))
     return {"cards": cards, "tier_rule": TIER_RULE}

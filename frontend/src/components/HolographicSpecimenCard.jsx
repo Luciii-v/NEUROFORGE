@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { Award, Zap, Cpu, Sparkles, Download, Copy, Check, Share2, Layers, ShieldCheck } from 'lucide-react';
+import { Award, Copy, Check, ShieldCheck, ChevronDown } from 'lucide-react';
 import soundEngine from '../utils/soundEngine';
 
 const TIER_STYLE = {
@@ -43,6 +43,17 @@ export default function HolographicSpecimenCard({ card, tierRule = '', onUseData
   const origin = card?.pretrained
     ? `${config.backbone || 'pretrained'} backbone · picked by search${card?.generation ? ` · gen ${card.generation}` : ''}`
     : `evolved from scratch${card?.generation ? ` · gen ${card.generation}` : ''}${card?.candidate_id ? ` · ${card.candidate_id.split('-').slice(-2).join('-')}` : ''}`;
+  const provenance = card?.origin;
+  const ownModel = provenance?.designed_by_neuroforge;
+  const sameNet = provenance?.same_network_baseline;
+  const sameNetNote = !sameNet ? null
+    : sameNet.verdict === 'better'
+      ? `NEUROFORGE's recipe: +${sameNet.delta.toFixed(1)} pts over the same ${sameNet.label} retrained the standard way (${sameNet.accuracy.toFixed(1)}%).`
+      : sameNet.verdict === 'tied'
+        ? `No real gain over the same ${sameNet.label} retrained the standard way (${sameNet.accuracy.toFixed(1)}%): the gap is inside the noise.`
+        : `${Math.abs(sameNet.delta).toFixed(1)} pts below the same ${sameNet.label} retrained the standard way (${sameNet.accuracy.toFixed(1)}%).`;
+  const [insideOpen, setInsideOpen] = useState(false);
+  const [snippetCopied, setSnippetCopied] = useState(false);
   const cardRef = useRef(null);
   const [rotateX, setRotateX] = useState(0);
   const [rotateY, setRotateY] = useState(0);
@@ -75,7 +86,7 @@ export default function HolographicSpecimenCard({ card, tierRule = '', onUseData
     setGlarePos({ x: 50, y: 50 });
   };
 
-  const shareText = `${modelName}: NEUROFORGE model trained on ${datasetName} (${card?.dataset_path || ''})\n• ${rankBadge}${ranked ? ` (${rankNote})` : ''}${efficiencyNote ? `\n• ${efficiencyNote}` : ''}\n• Test accuracy: ${accuracy}% · macro F1: ${f1}% (sealed test split, n=${card?.test_samples ?? '—'})\n• Latency: ${latency} ms per sample · ${paramCount} parameters\n• ${origin}\n#NEUROFORGE`;
+  const shareText = `${modelName}: ${ownModel ? 'designed and trained from scratch by NEUROFORGE' : provenance ? `${provenance.headline}, fine-tuned by NEUROFORGE` : 'NEUROFORGE model'}, trained on ${datasetName} (${card?.dataset_path || ''})\n• ${rankBadge}${ranked ? ` (${rankNote})` : ''}${efficiencyNote ? `\n• ${efficiencyNote}` : ''}\n• Test accuracy: ${accuracy}% · macro F1: ${f1}% (sealed test split, n=${card?.test_samples ?? '—'})\n• Latency: ${latency} ms per sample · ${paramCount} parameters\n• ${origin}\n#NEUROFORGE`;
 
   const handleCopyShare = () => {
     soundEngine.tick(1600, 0.015);
@@ -132,6 +143,13 @@ export default function HolographicSpecimenCard({ card, tierRule = '', onUseData
               {card?.serving && <span className="font-mono text-[9px] font-bold tracking-wider px-1.5 py-0.5 rounded bg-lime-300 text-black">SERVING NOW</span>}
             </h4>
             <div className="font-mono text-[10px] text-zinc-400 mt-1 uppercase">{origin}</div>
+            {provenance && (
+              <div
+                className={`mt-2 inline-flex items-center gap-1.5 px-2 py-1 rounded-lg font-mono text-[10px] font-bold border ${ownModel ? 'bg-emerald-400/15 text-emerald-200 border-emerald-400/50' : 'bg-zinc-400/10 text-zinc-200 border-zinc-400/35'}`}
+              >
+                {ownModel ? '100% NEUROFORGE · designed + trained from scratch' : `${provenance.headline} · fine-tuned by NEUROFORGE`}
+              </div>
+            )}
             <p className="font-mono text-[10.5px] leading-snug text-zinc-300 mt-2">{rankNote}</p>
             {efficiencyNote && (
               <p className={`font-mono text-[10.5px] leading-snug mt-1 ${card.efficient ? 'text-emerald-300' : 'text-zinc-500'}`}>
@@ -215,6 +233,58 @@ export default function HolographicSpecimenCard({ card, tierRule = '', onUseData
             </div>
           </div>
 
+          {provenance && (
+            <div className="relative z-10 mb-5 rounded-2xl border border-white/[0.1] bg-white/[0.03]">
+              <button
+                type="button"
+                onClick={() => setInsideOpen((open) => !open)}
+                aria-expanded={insideOpen}
+                className="w-full flex items-center justify-between px-3 py-2.5 font-mono text-[10px] tracking-wider uppercase text-zinc-200"
+              >
+                <span>Inside this model</span>
+                <ChevronDown size={14} className={`transition-transform ${insideOpen ? 'rotate-180' : ''}`} />
+              </button>
+              {insideOpen && (
+                <div className="px-3 pb-3 space-y-3 font-mono text-[10.5px] leading-snug text-zinc-300">
+                  <div>
+                    <div className={`text-[9px] uppercase tracking-wider ${ownModel ? 'text-emerald-300' : 'text-zinc-400'}`}>Who made it</div>
+                    <div className="font-sans text-sm font-bold text-white mt-0.5">{provenance.headline}</div>
+                    <p className="mt-1">{provenance.summary}</p>
+                    {sameNetNote && <p className={`mt-1 ${sameNet.verdict === 'better' ? 'text-emerald-300' : 'text-zinc-400'}`}>{sameNetNote}</p>}
+                  </div>
+                  <div>
+                    <div className="text-[9px] uppercase tracking-wider text-zinc-400">{ownModel ? 'Architecture NEUROFORGE chose' : 'Recipe NEUROFORGE chose'}</div>
+                    <ul className="mt-1 space-y-0.5">
+                      {provenance.details.map((line) => <li key={line}>· {line}</li>)}
+                    </ul>
+                  </div>
+                  {card?.input_spec && (
+                    <div>
+                      <div className="text-[9px] uppercase tracking-wider text-zinc-400">What it expects as input</div>
+                      <p className="mt-1">{card.input_spec}</p>
+                    </div>
+                  )}
+                  {card?.load_snippet && (
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-[9px] uppercase tracking-wider text-zinc-400">Use it in your project</span>
+                        <button
+                          type="button"
+                          onClick={() => { navigator.clipboard.writeText(card.load_snippet); setSnippetCopied(true); setTimeout(() => setSnippetCopied(false), 2000); }}
+                          className="flex items-center gap-1 px-2 py-0.5 rounded border border-white/15 text-[9px] text-zinc-200 hover:bg-white/[0.08]"
+                        >
+                          {snippetCopied ? <Check size={11} /> : <Copy size={11} />} {snippetCopied ? 'Copied' : 'Copy code'}
+                        </button>
+                      </div>
+                      <p className="mt-1 text-zinc-400">Download the model, unzip it, and run this next to <code>neuroforge_core.py</code>.</p>
+                      <pre className="mt-1.5 p-2 rounded-lg bg-black/60 border border-white/[0.06] text-[9px] leading-[1.45] text-zinc-300 overflow-x-auto whitespace-pre">{card.load_snippet}</pre>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Specimen DNA Hash & Architecture Blueprint */}
           <div className="relative z-10 p-3 rounded-2xl bg-black/40 border border-white/[0.06] mb-5 font-mono text-[10px] space-y-1 text-zinc-400">
             <div className="flex justify-between">
@@ -230,7 +300,7 @@ export default function HolographicSpecimenCard({ card, tierRule = '', onUseData
           {/* Footer Receipt */}
           <div className="relative z-10 flex items-center justify-between text-[9px] font-mono text-zinc-500 border-t border-white/[0.06] pt-3">
             <span>SEALED TEST SPLIT · N={card?.test_samples ?? '—'}</span>
-            <span className="text-emerald-400/90 font-semibold">{card?.pretrained ? 'PRETRAINED BACKBONE' : 'TRAINED FROM SCRATCH'}</span>
+            <span className="text-emerald-400/90 font-semibold">{card?.pretrained ? `BUILT ON ${provenance?.base || 'A PRETRAINED NETWORK'}`.toUpperCase() : 'NO OUTSIDE WEIGHTS'}</span>
           </div>
         </div>
       </div>

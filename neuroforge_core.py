@@ -69,6 +69,15 @@ def validate_config(config):
         raise ValueError("block_type must be plain, residual, or depthwise")
     if config.get("input_size", DEFAULT_INPUT_SIZE) not in SUPPORTED_INPUT_SIZES:
         raise ValueError("input_size must be 64, 96, or 128")
+    # Optional training-recipe genes for scratch CNNs (absent = the original recipe).
+    if config.get("augment", "standard") not in AUGMENT_CHOICES:
+        raise ValueError("augment must be standard or trivial")
+    smoothing = config.get("label_smoothing", 0.0)
+    if not isinstance(smoothing, (int, float)) or not 0 <= smoothing <= 0.3:
+        raise ValueError("label_smoothing must be between 0 and 0.3")
+    mixup = config.get("mixup", 0.0)
+    if not isinstance(mixup, (int, float)) or not 0 <= mixup <= 1:
+        raise ValueError("mixup must be between 0 and 1")
     return config
 
 
@@ -402,7 +411,13 @@ def _image_transform(dataset_dir=None, train=False, transfer=False, image_size=D
             transforms.Normalize((0.4914, 0.4822, 0.4465), (0.2023, 0.1994, 0.2010)),
         ])
 
-    if train:
+    if train and augment == "trivial":
+        operations = [
+            transforms.RandomResizedCrop(image_size, scale=(0.6, 1.0), ratio=(0.85, 1.15)),
+            transforms.RandomHorizontalFlip(),
+            transforms.TrivialAugmentWide(),
+        ]
+    elif train:
         operations = [
             transforms.RandomResizedCrop(image_size, scale=(0.8, 1.0), ratio=(0.9, 1.1)),
             transforms.RandomHorizontalFlip(),
@@ -874,8 +889,14 @@ def _training_recipe(model, config, train_dataset, num_classes, epochs, phase):
         learning_rate = 0.003
         optimizer = optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=learning_rate, weight_decay=1e-4)
         scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs))
-        criterion = nn.CrossEntropyLoss(weight=class_weights.to(device))
-        description = {"optimizer": "AdamW", "learning_rate": learning_rate, "weight_decay": 1e-4, "scheduler": "CosineAnnealingLR", "loss": "class-weighted cross-entropy"}
+        label_smoothing = float((config or {}).get("label_smoothing", 0.0))
+        criterion = nn.CrossEntropyLoss(weight=class_weights.to(device), label_smoothing=label_smoothing)
+        description = {"optimizer": "AdamW", "learning_rate": learning_rate, "weight_decay": 1e-4, "scheduler": "CosineAnnealingLR",
+                       "loss": "class-weighted cross-entropy" + (f", label smoothing {label_smoothing}" if label_smoothing else "")}
+        if (config or {}).get("augment", "standard") != "standard":
+            description["augment"] = config["augment"]
+        if (config or {}).get("mixup"):
+            description["mixup_cutmix"] = config["mixup"]
     description["class_weights"] = [round(w, 4) for w in class_weights.tolist()]
     return criterion, optimizer, scheduler, description
 
@@ -886,7 +907,7 @@ def _loader_options(config, use_transfer_learning=False):
         return {"transfer": True, "image_size": TRANSFER_INPUT_SIZE, "augment": "standard"}
     if is_pretrained_config(config):
         return {"transfer": True, "image_size": input_size_for(config), "augment": config.get("augment", "standard")}
-    return {"transfer": False, "image_size": input_size_for(config), "augment": "standard"}
+    return {"transfer": False, "image_size": input_size_for(config), "augment": (config or {}).get("augment", "standard")}
 
 
 def _checkpoint_frequency_bins(config, state_dict):
@@ -1125,8 +1146,17 @@ def full_train(
         pretrained=use_transfer_learning or pretrained_candidate,
     ).to(device)
 
-    # Fixed transfer baselines keep their original recipe (frozen backbone, AdamW 3e-3).
-    recipe_config = config if pretrained_candidate else {}
+    # Fixed transfer baselines keep their original recipe (frozen backbone, AdamW 3e-3);
+    # scratch CNNs may carry optional recipe genes (augment, label_smoothing, mixup).
+    recipe_config = {} if use_transfer_learning else config
+    mix_batch, mix_probability = None, 0.0
+    if not use_transfer_learning and not pretrained_candidate and config.get("mixup"):
+        from torchvision.transforms import v2 as transforms_v2
+        mix_batch = transforms_v2.RandomChoice([
+            transforms_v2.MixUp(alpha=0.2, num_classes=num_classes),
+            transforms_v2.CutMix(alpha=1.0, num_classes=num_classes),
+        ])
+        mix_probability = float(config["mixup"])
     criterion, optimizer, scheduler, recipe = _training_recipe(model, recipe_config, trainloader.dataset, num_classes, epochs, phase="final")
 
     best_key = None
@@ -1142,9 +1172,12 @@ def full_train(
         running_loss, train_correct, train_total = 0.0, 0, 0
         for inputs, labels in trainloader:
             inputs, labels = inputs.to(device), labels.to(device)
+            targets = labels
+            if mix_batch is not None and torch.rand(1).item() < mix_probability:
+                inputs, targets = mix_batch(inputs, labels)
             optimizer.zero_grad()
             outputs = model(inputs)
-            loss = criterion(outputs, labels)
+            loss = criterion(outputs, targets)
             loss.backward()
             optimizer.step()
             running_loss += loss.item()

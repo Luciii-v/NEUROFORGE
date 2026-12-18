@@ -640,6 +640,7 @@ def train_final_model(
     candidate_id=None,
     output_config_path=None,
     progress_callback=None,
+    patience=8,
 ):
     """Train a locked architecture into an immutable bundle, then promote it.
 
@@ -674,6 +675,7 @@ def train_final_model(
         metadata_path=metrics_path,
         split_indices=split_indices,
         st_callback=progress_callback,
+        patience=patience,
     )
     metadata = _read_json(metrics_path, {})
     metadata["bundle_id"] = f"{run_id}/{os.path.basename(bundle_dir)}"

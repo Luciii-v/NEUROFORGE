@@ -24,6 +24,31 @@ import neuroforge_core  # noqa: E402
 TRANSFER = {"efficientnet_b0", "resnet18", "mobilenet_v3", "shufflenet_v2"}
 
 
+def load_finished_search(run_id, dataset_dir):
+    """Rebuild run_architect_search's return value from a finished search's saved files."""
+    run_dir = ROOT / "runs" / run_id
+    summary_path, history_path = run_dir / "search_summary.json", run_dir / "search_history.json"
+    if not summary_path.exists() or not history_path.exists():
+        raise SystemExit(f"{run_dir} has no finished search (search_summary.json and search_history.json)")
+    summary = json.loads(summary_path.read_text())
+    history = json.loads(history_path.read_text())
+    saved_root = (summary.get("dataset") or {}).get("dataset_root")
+    if saved_root and Path(saved_root).resolve() != Path(dataset_dir).resolve():
+        raise SystemExit(f"search {run_id} ran on {saved_root}, not {dataset_dir}")
+    best = next((item for item in history if item.get("candidate_id") == summary["best_candidate_id"]), None)
+    print(f"Resuming search {run_id}: skipping the search, training its winner {summary['best_candidate_id']}")
+    return {
+        "run_id": run_id,
+        "run_dir": str(run_dir),
+        "best_candidate_id": summary["best_candidate_id"],
+        "best_config": summary["best_config"],
+        "best_result": best,
+        "manual_baseline": summary.get("manual_baseline"),
+        "history": history,
+        "metadata": summary,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("dataset")
@@ -43,6 +68,9 @@ def main():
     parser.add_argument("--target-accuracy", type=float, default=None,
                         help="stop the search once a design reaches this validation accuracy (%%); --generations becomes the cap")
     parser.add_argument("--time-budget", type=float, default=None, help="stop the search after this many minutes (checked between generations)")
+    parser.add_argument("--resume-search", metavar="RUN_ID", default=None,
+                        help="skip the search and train the winner a finished search saved in runs/RUN_ID "
+                             "(for when the final training was interrupted); search options are ignored")
     args = parser.parse_args()
 
     dataset_dir = str(neuroforge_core.find_imagefolder_dataset_root(Path(args.dataset).expanduser().resolve()))
@@ -50,22 +78,25 @@ def main():
     print(f"Dataset: {meta['dataset_root']} · {meta['num_classes']} classes · splits {meta.get('splits')}")
 
     started = time.time()
-    search = architect.run_architect_search(
-        generations=args.generations,
-        population_size=args.population,
-        proxy_epochs=args.proxy_epochs,
-        dataset_dir=dataset_dir,
-        seed=args.seed,
-        output_dir=str(ROOT),
-        search_space=args.search_space,
-        large_backbones=args.large_backbones,
-        promote_top_k=args.promote_top_k,
-        target_accuracy=args.target_accuracy,
-        time_budget_minutes=args.time_budget,
-    )
+    if args.resume_search:
+        search = load_finished_search(args.resume_search, dataset_dir)
+    else:
+        search = architect.run_architect_search(
+            generations=args.generations,
+            population_size=args.population,
+            proxy_epochs=args.proxy_epochs,
+            dataset_dir=dataset_dir,
+            seed=args.seed,
+            output_dir=str(ROOT),
+            search_space=args.search_space,
+            large_backbones=args.large_backbones,
+            promote_top_k=args.promote_top_k,
+            target_accuracy=args.target_accuracy,
+            time_budget_minutes=args.time_budget,
+        )
     meta_search = search["metadata"]
     print(f"\nSearch {search['run_id']}: winner {search['best_candidate_id']} {json.dumps(search['best_config'])}")
-    print(f"Stopped: {meta_search['stop_reason']} after {meta_search['generations_completed']} of {args.generations} generations"
+    print(f"Stopped: {meta_search['stop_reason']} after {meta_search['generations_completed']} of {meta_search.get('generations', args.generations)} generations"
           + (f" (target {args.target_accuracy}% validation {'reached' if meta_search['target_reached'] else 'not reached'})" if args.target_accuracy else ""))
 
     scratch = Path(search["run_dir"])

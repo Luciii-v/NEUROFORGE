@@ -320,6 +320,21 @@ def test_final_training_selects_on_valid_and_writes_bundle(sandbox, tiny_dataset
     assert json.loads((bundle / "lineage.json").read_text())[-1]["candidate_id"] == search["best_candidate_id"]
 
 
+def test_scratch_recipe_genes_train_and_are_recorded(sandbox, tiny_dataset):
+    config = {**architect.DEFAULT_CONFIG, "input_size": 96, "augment": "trivial", "label_smoothing": 0.1, "mixup": 1.0}
+    out = architect.train_final_model(
+        config=config, dataset_dir=str(tiny_dataset), epochs=2, patience=20,
+        output_weights_path=str(sandbox / "w.pth"), output_metadata_path=str(sandbox / "m.json"),
+    )
+    meta = json.loads((sandbox / "m.json").read_text())
+    recipe = meta["training"]["recipe"] if "recipe" in meta["training"] else meta["training"]
+    assert meta["training_complete"] and out["held_out_test_metrics"]["split"] == "test"
+    assert "label smoothing 0.1" in json.dumps(recipe) and "trivial" in json.dumps(recipe) and "mixup_cutmix" in json.dumps(recipe)
+    for bad in ({"augment": "wild"}, {"label_smoothing": 0.9}, {"mixup": 2}):
+        with pytest.raises(ValueError):
+            neuroforge_core.validate_config({**architect.DEFAULT_CONFIG, **bad})
+
+
 # --- API -----------------------------------------------------------------------
 
 
@@ -643,6 +658,30 @@ def test_losing_card_recommends_the_winning_baseline(client, sandbox):
     assert card["rank"] == 2 and card["tier"] == "D"
     assert card["recommendation"]["label"] == "ResNet-18" and card["recommendation"]["bundle_id"] == "B1/model-resnet18-20260101T000000Z"
     assert client.get("/api/download/model-bundle", params={"bundle_id": card["recommendation"]["bundle_id"]}).status_code == 200
+
+
+def test_cards_say_who_made_the_network(client, sandbox):
+    runs = sandbox / "runs"
+    scratch_data, tuned_data = sandbox / "data" / "scenes", sandbox / "data" / "pets"
+    lineage = [{"candidate_id": "R1-G02-C01", "generation": 2}]
+    _fake_bundle(runs, "R1", "model-dynamic-20260101T000000Z", scratch_data, accuracy=90, valid_f1=90, lineage=lineage)
+    resnet = neuroforge_core.pretrained_config("resnet18", finetune="full", input_size=192, learning_rate=0.003)
+    _fake_bundle(runs, "R2", "model-dynamic-20260101T000000Z", tuned_data, accuracy=80, valid_f1=80, lineage=lineage, config=resnet, samples=1000)
+    _fake_bundle(runs, "B1", "model-resnet18-20260101T000000Z", tuned_data, accuracy=60, valid_f1=60, mode="transfer_learning_resnet18", samples=1000)
+    cards = {card["dataset"]: card for card in client.get("/api/neuroforge-models").json()["cards"]}
+
+    own = cards["scenes"]["origin"]
+    assert own["designed_by_neuroforge"] and not own["outside_weights"] and own["base"] is None
+    assert len([line for line in own["details"] if line.startswith("Layer ")]) == len(architect.DEFAULT_CONFIG["filters"])
+    assert "random starting values" in own["summary"]
+
+    tuned = cards["pets"]["origin"]
+    assert not tuned["designed_by_neuroforge"] and tuned["outside_weights"]
+    assert tuned["base"] == "ResNet-18" and "Microsoft Research" in tuned["headline"]
+    # The same network trained the standard way is the fair yardstick for what the search added.
+    assert tuned["same_network_baseline"] == {"label": "ResNet-18", "accuracy": 60, "delta": 20, "verdict": "better"}
+    for card in cards.values():
+        assert "_build_model" in card["load_snippet"] and card["input_spec"]
 
 
 @pytest.mark.parametrize("target, budget, reason, generations_done", [
