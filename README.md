@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="docs/media/neuroforge-film.mp4"><img src="docs/media/hero.webp" width="100%" alt="NEUROFORGE: models are forged, not found. A network lights up node by node."></a>
+<a href="docs/media/neuroforge-film.mp4"><img src="docs/media/opening.webp" width="100%" alt="The NEUROFORGE film: a dataset is mounted, networks evolve over eight generations, the winner trains from random weights and scores 90.7% on unseen photos. Click to watch with sound."></a>
 
 # NEUROFORGE
 
@@ -12,7 +12,7 @@
 ![React and Three.js](https://img.shields.io/badge/React_+_Three.js-studio-a5b4ff?style=flat-square&labelColor=0b0d14)
 ![Runs locally](https://img.shields.io/badge/runs-100%25_locally-f3f4fb?style=flat-square&labelColor=0b0d14)
 
-[**▶ Watch the film** (1:45, sound on)](docs/media/neuroforge-film.mp4) · [Quick start](#quick-start) · [How it works](#one-run-start-to-finish) · [Scoreboard](#the-scoreboard) · [Full benchmarks](docs/BENCHMARKS.md)
+[**▶ Watch with sound** (1:45)](docs/media/neuroforge-film.mp4) · [Quick start](#quick-start) · [How it works](#one-run-start-to-finish) · [Scoreboard](#the-scoreboard) · [Full benchmarks](docs/BENCHMARKS.md)
 
 </div>
 
