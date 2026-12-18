@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 900" role="img" aria-labelledby="t d">
+<title id="t">NEUROFORGE against five baselines on four datasets</title>
+<desc id="d">Intel Scenes: MobileNet-V3 92.3%, EfficientNet-B0 92.0%, ResNet-18 92.0%, NEUROFORGE 90.7%, ShuffleNet-V2 89.8%, Manual CNN 71.6%. Oxford-IIIT Pet: EfficientNet-B0 94.5%, NEUROFORGE 94.4%, ResNet-18 91.6%, MobileNet-V3 89.2%, ShuffleNet-V2 79.1%, Manual CNN 10.1%. ESC-50 audio: NEUROFORGE 67.2%, MobileNet-V3 58.5%, EfficientNet-B0 56.5%, ResNet-18 56.2%, Manual CNN 49.8%, ShuffleNet-V2 44.0%. Crop pest: ResNet-18 93.2%, EfficientNet-B0 88.6%, MobileNet-V3 86.4%, ShuffleNet-V2 75.0%, NEUROFORGE 34.1%, Manual CNN 34.1%.</desc>
+<defs><radialGradient id="b"><stop offset="0" stop-color="#1d25a0" stop-opacity=".85"/><stop offset="1" stop-color="#1d25a0" stop-opacity="0"/></radialGradient>
+<radialGradient id="e"><stop offset="0" stop-color="#6e2a1c" stop-opacity=".75"/><stop offset="1" stop-color="#6e2a1c" stop-opacity="0"/></radialGradient>
+<clipPath id="c"><rect width="1200" height="900" rx="18"/></clipPath></defs>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;fill:#f3f4fb}.m{fill:#a9aec6}.s{font-family:Georgia,"Times New Roman",serif;font-style:italic;fill:#d4ff3a}.n{font-variant-numeric:tabular-nums}</style>
+<g clip-path="url(#c)"><rect width="1200" height="900" fill="#07080d"/><ellipse cx="180" cy="40" rx="560" ry="420" fill="url(#b)"/><ellipse cx="1120" cy="880" rx="480" ry="360" fill="url(#e)"/>
+<text x="32" y="62" font-size="36" font-weight="700">The scoreboard, <tspan class="s" font-weight="400">losses included.</tspan></text>
+<text x="32" y="94" font-size="17" class="m">Test accuracy (%), seed 42. Every model gets the same data split. All baselines except the manual CNN start from ImageNet weights.</text>
+<rect x="32" y="118" width="556" height="366" rx="14" fill="#10121b" fill-opacity=".86" stroke="#2a2e42"/>
+<text x="56" y="156" font-size="23" font-weight="700">Intel Scenes</text><text x="564" y="155" text-anchor="end" font-size="15" class="m">6 classes · 2,556 test photos</text>
+<text x="56" y="184" font-size="16" font-weight="600">1.6 pts behind MobileNet-V3, which is 5.7× larger</text><text x="56" y="206" font-size="15" class="m">NEUROFORGE: designed from scratch, 267K weights</text>
+<text x="56" y="247" font-size="16" class="m">MobileNet-V3</text>
+<path d="M204 231h265.5a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-265.5z" fill="#6674ad"/>
+<text x="483.5" y="247" font-size="17" class="n" font-weight="500">92.3</text>
+<text x="56" y="288" font-size="16" class="m">EfficientNet-B0</text>
+<path d="M204 272h264.6a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-264.6z" fill="#6674ad"/>
+<text x="482.6" y="288" font-size="17" class="n" font-weight="500">92.0</text>
+<text x="56" y="329" font-size="16" class="m">ResNet-18</text>
+<path d="M204 313h264.6a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-264.6z" fill="#6674ad"/>
+<text x="482.6" y="329" font-size="17" class="n" font-weight="500">92.0</text>
+<text x="56" y="370" font-size="16" font-weight="700">NEUROFORGE</text>
+<path d="M204 354h260.8a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-260.8z" fill="#d4ff3a"/>
+<text x="478.8" y="370" font-size="17" class="n" font-weight="700">90.7</text>
+<text x="56" y="411" font-size="16" class="m">ShuffleNet-V2</text>
+<path d="M204 395h258.2a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-258.2z" fill="#6674ad"/>
+<text x="476.2" y="411" font-size="17" class="n" font-weight="500">89.8</text>
+<text x="56" y="452" font-size="16" class="m">Manual CNN</text>
+<path d="M204 436h205.1a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-205.1z" fill="#6674ad"/>
+<text x="423.1" y="452" font-size="17" class="n" font-weight="500">71.6</text>
+<rect x="612" y="118" width="556" height="366" rx="14" fill="#10121b" fill-opacity=".86" stroke="#2a2e42"/>
+<text x="636" y="156" font-size="23" font-weight="700">Oxford-IIIT Pet</text><text x="1144" y="155" text-anchor="end" font-size="15" class="m">37 breeds · 1,109 test photos</text>
+<text x="636" y="184" font-size="16" font-weight="600">Tied for first</text><text x="636" y="206" font-size="15" class="m">NEUROFORGE: picked and fine-tuned EfficientNet-B0</text>
+<text x="636" y="247" font-size="16" class="m">EfficientNet-B0</text>
+<path d="M784 231h271.9a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-271.9z" fill="#6674ad"/>
+<text x="1069.9" y="247" font-size="17" class="n" font-weight="500">94.5</text>
+<text x="636" y="288" font-size="16" font-weight="700">NEUROFORGE</text>
+<path d="M784 272h271.6a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-271.6z" fill="#d4ff3a"/>
+<text x="1069.6" y="288" font-size="17" class="n" font-weight="700">94.4</text>
+<text x="636" y="329" font-size="16" class="m">ResNet-18</text>
+<path d="M784 313h263.5a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-263.5z" fill="#6674ad"/>
+<text x="1061.5" y="329" font-size="17" class="n" font-weight="500">91.6</text>
+<text x="636" y="370" font-size="16" class="m">MobileNet-V3</text>
+<path d="M784 354h256.5a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-256.5z" fill="#6674ad"/>
+<text x="1054.5" y="370" font-size="17" class="n" font-weight="500">89.2</text>
+<text x="636" y="411" font-size="16" class="m">ShuffleNet-V2</text>
+<path d="M784 395h227.0a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-227.0z" fill="#6674ad"/>
+<text x="1025.0" y="411" font-size="17" class="n" font-weight="500">79.1</text>
+<text x="636" y="452" font-size="16" class="m">Manual CNN</text>
+<path d="M784 436h25.5a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-25.5z" fill="#6674ad"/>
+<text x="823.5" y="452" font-size="17" class="n" font-weight="500">10.1</text>
+<rect x="32" y="500" width="556" height="366" rx="14" fill="#10121b" fill-opacity=".86" stroke="#2a2e42"/>
+<text x="56" y="538" font-size="23" font-weight="700">ESC-50 audio</text><text x="564" y="537" text-anchor="end" font-size="15" class="m">50 sounds · 400 test clips</text>
+<text x="56" y="566" font-size="16" font-weight="600">First by 8.7 pts</text><text x="56" y="588" font-size="15" class="m">NEUROFORGE: picked and fine-tuned ResNet-18</text>
+<text x="56" y="629" font-size="16" font-weight="700">NEUROFORGE</text>
+<path d="M204 613h192.2a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-192.2z" fill="#d4ff3a"/>
+<text x="410.2" y="629" font-size="17" class="n" font-weight="700">67.2</text>
+<text x="56" y="670" font-size="16" class="m">MobileNet-V3</text>
+<path d="M204 654h166.8a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-166.8z" fill="#6674ad"/>
+<text x="384.8" y="670" font-size="17" class="n" font-weight="500">58.5</text>
+<text x="56" y="711" font-size="16" class="m">EfficientNet-B0</text>
+<path d="M204 695h161.0a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-161.0z" fill="#6674ad"/>
+<text x="379.0" y="711" font-size="17" class="n" font-weight="500">56.5</text>
+<text x="56" y="752" font-size="16" class="m">ResNet-18</text>
+<path d="M204 736h160.1a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-160.1z" fill="#6674ad"/>
+<text x="378.1" y="752" font-size="17" class="n" font-weight="500">56.2</text>
+<text x="56" y="793" font-size="16" class="m">Manual CNN</text>
+<path d="M204 777h141.4a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-141.4z" fill="#6674ad"/>
+<text x="359.4" y="793" font-size="17" class="n" font-weight="500">49.8</text>
+<text x="56" y="834" font-size="16" class="m">ShuffleNet-V2</text>
+<path d="M204 818h124.5a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-124.5z" fill="#6674ad"/>
+<text x="342.5" y="834" font-size="17" class="n" font-weight="500">44.0</text>
+<rect x="612" y="500" width="556" height="366" rx="14" fill="#10121b" fill-opacity=".86" stroke="#2a2e42"/>
+<text x="636" y="538" font-size="23" font-weight="700">Crop pest</text><text x="1144" y="537" text-anchor="end" font-size="15" class="m">5 classes · 44 test photos</text>
+<text x="636" y="566" font-size="16" font-weight="600">Loses: too little data to learn from scratch</text><text x="636" y="588" font-size="15" class="m">NEUROFORGE: designed from scratch, 207 training photos</text>
+<text x="636" y="629" font-size="16" class="m">ResNet-18</text>
+<path d="M784 613h268.1a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-268.1z" fill="#6674ad"/>
+<text x="1066.1" y="629" font-size="17" class="n" font-weight="500">93.2</text>
+<text x="636" y="670" font-size="16" class="m">EfficientNet-B0</text>
+<path d="M784 654h254.7a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-254.7z" fill="#6674ad"/>
+<text x="1052.7" y="670" font-size="17" class="n" font-weight="500">88.6</text>
+<text x="636" y="711" font-size="16" class="m">MobileNet-V3</text>
+<path d="M784 695h248.3a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-248.3z" fill="#6674ad"/>
+<text x="1046.3" y="711" font-size="17" class="n" font-weight="500">86.4</text>
+<text x="636" y="752" font-size="16" class="m">ShuffleNet-V2</text>
+<path d="M784 736h215.0a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-215.0z" fill="#6674ad"/>
+<text x="1013.0" y="752" font-size="17" class="n" font-weight="500">75.0</text>
+<text x="636" y="793" font-size="16" font-weight="700">NEUROFORGE</text>
+<path d="M784 777h95.6a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-95.6z" fill="#d4ff3a"/>
+<text x="893.6" y="793" font-size="17" class="n" font-weight="700">34.1</text>
+<text x="636" y="834" font-size="16" class="m">Manual CNN</text>
+<path d="M784 818h95.6a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-95.6z" fill="#6674ad"/>
+<text x="893.6" y="834" font-size="17" class="n" font-weight="500">34.1</text>
+</g></svg>

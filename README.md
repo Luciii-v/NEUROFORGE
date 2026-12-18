@@ -1,22 +1,40 @@
+<div align="center">
+
+<a href="docs/media/neuroforge-film.mp4"><img src="docs/media/hero.webp" width="100%" alt="NEUROFORGE: models are forged, not found. A network lights up node by node."></a>
+
 # NEUROFORGE
 
-A local studio that evolves CNN architectures for image and audio classification, shows the full family tree of every design it tried, and reports scores you can defend.
+**Bring a dataset. It breeds neural networks, keeps the strongest, and hands you the winner with a test score you can defend.**
 
-```text
-mount data → evolve designs (ranked on validation) → train the winner → test once → ship a bundle
-```
+![Python 3.12](https://img.shields.io/badge/Python-3.12-d4ff3a?style=flat-square&labelColor=0b0d14)
+![PyTorch 2.14](https://img.shields.io/badge/PyTorch-2.14-ff7a59?style=flat-square&labelColor=0b0d14)
+![FastAPI](https://img.shields.io/badge/FastAPI-server-3fe0d0?style=flat-square&labelColor=0b0d14)
+![React and Three.js](https://img.shields.io/badge/React_+_Three.js-studio-a5b4ff?style=flat-square&labelColor=0b0d14)
+![Runs locally](https://img.shields.io/badge/runs-100%25_locally-f3f4fb?style=flat-square&labelColor=0b0d14)
+
+[**▶ Watch the film** (1:45, sound on)](docs/media/neuroforge-film.mp4) · [Quick start](#quick-start) · [How it works](#one-run-start-to-finish) · [Scoreboard](#the-scoreboard) · [Full benchmarks](docs/BENCHMARKS.md)
+
+</div>
+
+NEUROFORGE is a studio that runs on your own machine and searches for the best image or audio classifier for your data. It trains a population of designs, mutates the strong ones, and records the full family tree. Then it trains the winner properly and compares it with five established baselines.
 
 ## Quick start
 
 ```bash
+git clone https://github.com/Luciii-v/NEUROFORGE.git && cd NEUROFORGE
 python3.12 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-./run_studio.sh            # builds the React app if needed, serves http://127.0.0.1:8000
+./run_studio.sh            # serves the studio at http://127.0.0.1:8000
 ```
 
-`run_studio.sh` uses `.venv` (or `$PYTHON` if set) and stops with an install hint if that interpreter is missing a dependency, instead of quietly switching to another Python. It also refuses to start if the port is taken. Use `NEUROFORGE_PORT=8010 ./run_studio.sh` to pick another port. For frontend development, run the server, then `cd frontend && npm run dev` (Vite proxies `/api` and `/ws`).
+On a Mac, you can double-click `Start_NeuroForge.command` after installing. Training uses Apple Silicon (MPS) or CUDA when available, and the CPU otherwise.
 
-### Limits and exposure
+<details>
+<summary><b>Ports, frontend development and limits</b></summary>
+
+<br>
+
+`run_studio.sh` uses `.venv` (or `$PYTHON` if set), builds the React app if needed, and stops with an install hint if a dependency is missing. It refuses to start if the port is taken; use `NEUROFORGE_PORT=8010 ./run_studio.sh` to pick another. For frontend work, run the server, then `cd frontend && npm run dev` (Vite proxies `/api` and `/ws`).
 
 The studio is a single-user local tool: it has no login and keeps the mounted dataset and running job in process memory. It listens on 127.0.0.1 only; don't put it on a public address as is.
 
@@ -26,112 +44,108 @@ The studio is a single-user local tool: it has no login and keeps the mounted da
 | Dataset ZIP upload | 2 GB compressed, 8 GB / 250,000 entries uncompressed |
 | Image or WAV sent for prediction | 25 MB |
 
-## Evaluation protocol
+</details>
 
-Every number in the studio names its split. The rules come from `docs/neuroforge-ultimate-plan`, section 08:
+## One run, start to finish
 
-| Split | Used for |
+The clips below replay a real run on [Intel Scenes](docs/BENCHMARKS.md#results-intel-scenes). This search was scratch-only: no pretrained weights allowed.
+
+### 01 · Mount
+
+<img src="docs/media/01-mount.webp" width="100%" alt="17,034 photos of six scenes load in, then split into 11,922 training, 2,556 validation and 2,556 test photos.">
+
+Point it at a folder of images or audio clips. The data splits three ways, and each part has one job:
+
+| Split | Share | Its only job |
+| --- | ---: | --- |
+| **Train** | 70% | Update weights |
+| **Validation** | 15% | Rank designs, choose the checkpoint, stop early |
+| **Test** | 15% | Score a model once its checkpoint is locked |
+
+Image folders are split by class with a fixed seed. Roboflow exports, ESC-50 and UrbanSound8K keep their official splits or folds.
+
+### 02 · Evolve
+
+<img src="docs/media/02-evolve.webp" width="100%" alt="A scatter of 67 trained networks grows over eight generations while the best validation accuracy rises from 71.2% to 82.9%.">
+
+Every dot is a network that was trained and scored. The best survive, their children mutate, and a final promotion round retrains the finalists for longer so a fast starter can't win on a sprint. This search took 79 minutes on an Apple M5.
+
+Every design keeps its ancestry. This is the winner's:
+
+```text
+G01-C07   3 layers · [32, 64, 32] · plain             38,310 weights   68.7%
+   │
+   │      + a fourth layer
+   │      + filters[0]  32 → 64
+   │      + filters[2]  32 → 64
+   │      + block       plain → residual
+   ▼
+G02-C02   4 layers · [64, 64, 64, 32] · residual     266,918 weights   78.8%
+   │
+   │      promoted: 3 → 6 training epochs
+   ▼
+G09-C02   same design, trained longer                266,918 weights   82.9%   ♛
+```
+
+<sub>Validation accuracy after short search training.</sub>
+
+### 03 · Train
+
+<img src="docs/media/03-train.webp" width="100%" alt="Training and validation accuracy climb over 40 epochs, reaching 90.3% validation accuracy.">
+
+The winning blueprint starts again from random weights and trains in full. Children inherit designs, never weights, and validation alone decides which checkpoint to keep.
+
+### 04 · Prove
+
+<img src="docs/media/04-prove.webp" width="100%" alt="Test accuracy counts up to 90.7%, beside EfficientNet-B0 at 92.0% and a hand-designed CNN at 71.6%.">
+
+**90.7% on 2,556 unseen photos, from a 267K-weight network designed and trained from scratch.** That is within the noise margin of EfficientNet-B0, which is 15× larger and pretrained on ImageNet, and 19 points above a small hand-designed CNN.
+
+The clip doesn't show the best baseline: MobileNet-V3 scored 92.3%, a 1.6-point lead. The same design was also trained twice more with other settings and scored 89.5% and 90.9%. The [benchmark notes](docs/BENCHMARKS.md#results-intel-scenes) cover all of it.
+
+## The scoreboard
+
+<img src="docs/media/scoreboard.svg" width="100%" alt="Test accuracy on four datasets. Intel Scenes: NEUROFORGE 90.7, best baseline 92.3. Oxford-IIIT Pet: 94.4 against 94.5, a tie. ESC-50: 67.2 against 58.5, a win. Crop pest: 34.1 against 93.2, a loss.">
+
+- **Where it wins:** on ESC-50 audio it beat all five baselines on both seeds, averaging 66.5% against 58.2% for the best of them. The gain came from the fine-tuning recipe it found for ResNet-18.
+- **Where it ties:** on Oxford-IIIT Pet it found the strongest backbone, EfficientNet-B0, on its own and matched it over two seeds (94.7% each).
+- **Where it loses:** on crop pest, 207 training photos are too few to learn from scratch. Pretrained models win by a wide margin.
+
+Intel Scenes and crop pest have one seed each. [Full tables, reproduction commands and corrections →](docs/BENCHMARKS.md)
+
+## The studio
+
+<img src="docs/media/05-studio.webp" width="100%" alt="The studio: setting a search budget, reading learning curves and confusion heatmaps, and browsing ranked model cards.">
+
+| Where | What you do there |
 | --- | --- |
-| train (70%) | weight updates |
-| valid (15%) | ranking search candidates, choosing the training checkpoint, early stopping |
-| test (15%) | measured **once**, on the locked checkpoint |
+| **Mutation loop** | Set a target accuracy or a budget, then watch generations arrive live |
+| **Lineage tree** | Open any design to see its parent, mutations and scores |
+| **Evidence** | Learning curves, a confusion heatmap and the split behind every number |
+| **Live crucible** | Test an image, a webcam frame or a sound; see where the model looked with Grad-CAM |
+| **Coliseum** | Compare the winner with every baseline on accuracy, size and speed |
+| **Ship** | One ranked model card per dataset, with a download and the code to load it. If a baseline is better, the card says so and offers that model instead |
 
-ImageFolder data is split by class (stratified) with a fixed seed. Roboflow exports keep their own train/valid/test folders. ESC-50 uses folds 1–3 / 4 / 5 and UrbanSound8K uses 1–8 / 9 / 10. Checkpoints trained before this protocol (schema v1) are flagged in the UI as legacy, because their test split was also used to pick them.
+## Under the hood
 
-## Results: crop pest dataset
-
-5 classes, 295 images (207 / 44 / 44), seed 42. Search: 5 generations × 8 designs × 3 proxy epochs. Every model was trained with the same protocol. Reproduce with:
-
-```bash
-python scripts/run_benchmark.py "datasets/crop pest dataset" --epochs 40 --baseline-epochs 25 \
-  --baselines manual_cnn efficientnet_b0 resnet18 mobilenet_v3 shufflenet_v2
+```mermaid
+flowchart LR
+    D[Your dataset] --> S[Split<br/>70 / 15 / 15]
+    S --> P[Population<br/>scratch CNNs + pretrained backbones]
+    P --> T[Short training]
+    T --> R[Rank on validation]
+    R -- mutate the best --> P
+    R -- finalists --> F[Promotion round]
+    F --> W[Full training<br/>of the winner]
+    W --> X[Score on test]
+    X --> C[Compare with<br/>5 baselines]
+    C --> M[Model card<br/>+ bundle]
 ```
 
-| Model | Valid F1 | Test accuracy | Test macro F1 |
-| --- | ---: | ---: | ---: |
-| NEUROFORGE winner (3-layer residual CNN, from scratch) | 36.0 | 34.1 | 28.7 |
-| Manual 2-layer CNN (from scratch) | 28.7 | 34.1 | 28.9 |
-| ResNet-18 (ImageNet-pretrained, frozen, 224px) | 92.9 | **93.2** | **93.8** |
-| EfficientNet-B0 (pretrained) | 91.2 | 88.6 | 91.3 |
-| MobileNet-V3 Small (pretrained) | 91.0 | 86.4 | 83.0 |
-| ShuffleNet-V2 0.5× (pretrained) | 80.2 | 75.0 | 79.1 |
+<details>
+<summary><b>What the search explores:</b> two model families, their genes and the fitness function</summary>
 
-What this shows:
-
-- **The search finds better designs on validation** (41.6% vs 9.3% proxy F1 for the manual CNN), but with 207 training images that advantage doesn't carry over to the test split. Networks trained from scratch can't learn general visual features from this little data.
-- **Pretrained backbones win by a wide margin.** (These baselines were trained before the frozen-BatchNorm fix described under Oxford-IIIT Pet below, so they are, if anything, understated.) Earlier runs fed them 64px images with the wrong normalisation, which is why they once scored around 60%.
-- **The test split has 44 images**, so one image moves accuracy by 2.3 points. Small gaps between models are noise.
-- The previous crop-pest figure (37.7%) came from a checkpoint chosen on its own test split, so it was optimistic. The earlier fruits result (about 85%) was not affected: that Roboflow export ships separate valid and test folders.
-
-Next steps for the search itself are in the roadmap below: a larger dataset (Oxford-IIIT Pet, ESC-50), repeated seeds, and a matched random-search baseline.
-
-## Results: Oxford-IIIT Pet
-
-37 cat and dog breeds, 7,390 images split 70/15/15 (5,172 / 1,109 / 1,109). Chance is 2.7%; one test image moves accuracy by 0.09 points. Two seeds, each with its own split. Prepare and reproduce with:
-
-```bash
-python scripts/prepare_oxford_pets.py images.tar.gz datasets/oxford-pets   # from robots.ox.ac.uk/~vgg/data/pets
-python scripts/run_benchmark.py datasets/oxford-pets --search-space hybrid --generations 4 --population 8 \
-  --proxy-epochs 2 --promote-top-k 2 --epochs 15 --baseline-epochs 25 --seed 42 \
-  --baselines manual_cnn efficientnet_b0 resnet18 mobilenet_v3 shufflenet_v2
-```
-
-Test accuracy (test macro F1 is within 0.4 points of it for every row):
-
-| Model | Starts from | Weights | Seed 42 | Seed 7 |
-| --- | --- | ---: | ---: | ---: |
-| **NEUROFORGE, hybrid search** | ImageNet | 4,054,945 | **94.4** | **95.0** |
-| EfficientNet-B0 (frozen backbone, head retrained) | ImageNet | 4,054,945 | **94.5** | 94.8 |
-| ResNet-18 (frozen backbone) | ImageNet | 11,195,493 | 91.6 | 92.2 |
-| MobileNet-V3 Small (frozen backbone) | ImageNet | 1,555,781 | 89.2 | — |
-| ShuffleNet-V2 0.5× (frozen backbone) | ImageNet | 379,717 | 79.1 | — |
-| NEUROFORGE, scratch-only search (4-layer GELU CNN, 64 px) | random | 220,453 | 49.9 | — |
-| Manual 2-layer CNN | random | 21,989 | 10.1 | 10.1 |
-
-Both searches picked EfficientNet-B0 from ImageNet: fine-tuned end to end at lr 3e-3 with seed 42, last stage + head at lr 1e-3 with seed 7, both at 224 px with label smoothing 0.1. Each search took about 45–65 minutes on an Apple M5.
-
-What this shows:
-
-- **The search matches the best standard baseline; it doesn't beat it.** Across two seeds NEUROFORGE averages 94.7% and the frozen EfficientNet-B0 baseline 94.65%. The gaps (−0.1 and +0.2 points) are one or two test images, so this is a tie.
-- **It finds that model on its own.** From a mixed population of scratch CNNs and three pretrained backbones it converged on the strongest one both times, and beat ResNet-18 (2.8× larger) by 2.8 points on average.
-- **Validation was a reliable guide.** Validation and test agreed within 1.2 points for NEUROFORGE's model on both seeds.
-- **Pretraining is what matters on this data.** The scratch-only pick (220k weights) reached 49.9%; ShuffleNet-V2 with only 380k weights but ImageNet features reached 79.1%. At a 2-epoch proxy, scratch candidates scored about 6% against 87–94% for pretrained ones.
-
-**Correction (30 Nov 2026).** An earlier version of this section claimed the pick beat the equal-size EfficientNet-B0 baseline by 5.8 points (94.4% vs 88.6%). Those baselines were trained before commit `f0ca56f`, which stopped frozen backbones from updating their BatchNorm statistics during training. That bug handicapped every frozen baseline. Retrained with the fix on the same seed, split and settings, EfficientNet-B0 scores 94.5%, and the other baselines rose by 0.8–4.2 points. The old bundles are kept under `runs/20261117T18*`.
-
-## Results: ESC-50 (audio)
-
-50 environmental sound classes, 2,000 five-second clips, official folds 1–3 / 4 / 5 (1,200 / 400 / 400). Chance is 2%; one test clip moves accuracy by 0.25 points. Log-mel spectrograms (64 bands). The folds are fixed, so the two seeds share one test set and differ in initialisation, data order and the search itself. Reproduce with:
-
-```bash
-python scripts/run_benchmark.py datasets/esc50 --generations 8 --population 8 --proxy-epochs 5 \
-  --promote-top-k 2 --epochs 60 --baseline-epochs 60 --seed 42 --no-promote --target-accuracy 90 \
-  --baselines manual_cnn efficientnet_b0 resnet18 mobilenet_v3 shufflenet_v2
-```
-
-Hybrid search (pretrained ImageNet backbones read the spectrogram as an image, scratch CNNs read it directly), two seeds:
-
-| Model | Start | Weights | Test acc, seed 42 | Test acc, seed 7 | **Mean test acc** | Mean test macro F1 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **NEUROFORGE** (ResNet-18, fully fine-tuned, lr 3e-3) | ImageNet | 11,202,162 | **67.2** | **65.8** | **66.5** | **64.7** |
-| MobileNet-V3 Small (frozen backbone, new head) | ImageNet | 1,569,106 | 58.5 | 57.8 | 58.2 | 56.9 |
-| EfficientNet-B0 (frozen backbone, new head) | ImageNet | 4,071,598 | 56.5 | 57.0 | 56.8 | 54.9 |
-| ResNet-18 (frozen backbone, new head) | ImageNet | 11,202,162 | 56.2 | 55.8 | 56.0 | 54.6 |
-| Manual 2-layer CNN | scratch | 44,658 | 49.8 | 52.2 | 51.0 | 48.4 |
-| ShuffleNet-V2 0.5× (frozen backbone, new head) | ImageNet | 393,042 | 44.0 | 42.8 | 43.4 | 39.7 |
-
-Both searches ran all 8 generations: the best validation accuracy was 76.8% (seed 42) and 75.5% (seed 7), short of the 90% target. Each seed took 38–43 minutes on an Apple M5 for search, final training and five baselines.
-
-What this shows:
-
-- **NEUROFORGE beats every baseline here, on both seeds.** It leads the best baseline (MobileNet-V3) by 8.7 and 8.0 points. With 400 test clips the 95% noise margin on such a gap is about ±6.7 points, so each seed's lead is outside the noise on its own.
-- **The gain is the training recipe, not a bigger network.** Both searches picked ResNet-18 and chose to fine-tune all of it (192 px and 224 px, lr 3e-3). The ResNet-18 baseline is the same network with the same weights but a frozen backbone; the search's recipe is worth about 10 points over it.
-- **Pretrained audio backbones were the big step.** The earlier scratch-only search (seed 42, same budget style) reached 55.5% test with a 491k-weight residual CNN, within noise of the manual CNN. Letting ImageNet backbones read spectrograms added about 11 points.
-- **Validation still overstates test.** Every model loses roughly 5–10 points from fold 4 to fold 5; folds differ in recording sources.
-- **It is not state of the art.** Pretrained audio models (trained on AudioSet) exceed 90% on ESC-50. These are ImageNet backbones on a 4-second centre crop of each clip, compared on one test fold.
-- Running the first ESC-50 benchmark exposed a crash: on Apple GPUs, designs with four or five pooling layers shrank the 64 mel rows below the classifier's 8 frequency bins. Fixed in `42b9e54`, with a regression test.
-
-## What the search explores
+<br>
 
 Two model families compete in one population (the default `hybrid` search space; `scratch` keeps only the first family):
 
@@ -150,9 +164,14 @@ After the last generation a **promotion round** re-trains the best two distinct 
 
 Fitness on validation is `0.45·acc + 0.25·precision + 0.30·F1 − max(0, log10(params) − 5) − 100·latency`. The size penalty is logarithmic: one point per 10× growth above 100k weights. The old linear `params/1e6` cost a 25M-weight backbone 25 points and made pretrained models unselectable. Children inherit a blueprint, never weights.
 
-Because every standard baseline backbone is inside the search space, NEUROFORGE's pick can't score below that baseline on **validation**. Test is still measured once, after the choice, so it can land a little above or below.
+The default hybrid search includes three of the four pretrained baselines' backbones (all but ShuffleNet-V2), so it can pick the strongest of them when that beats designing from scratch. It isn't guaranteed to beat a baseline: candidates are ranked after short training, and test is scored only after the choice.
 
-## Artifacts
+</details>
+
+<details>
+<summary><b>What a run leaves behind:</b> files and bundles</summary>
+
+<br>
 
 ```text
 runs/<run_id>/
@@ -166,7 +185,12 @@ runs/<run_id>/
 
 A search never touches the active model. A training run writes its bundle first and only then promotes it to `best_model_weights.pth` / `best_model_metadata.json` / `best_model_config.json`, which the API serves.
 
-## Model cards (Ship)
+</details>
+
+<details>
+<summary><b>How model cards are ranked</b></summary>
+
+<br>
 
 The Ship page shows one card per dataset NEUROFORGE has trained on (`GET /api/neuroforge-models`):
 
@@ -177,25 +201,38 @@ The Ship page shows one card per dataset NEUROFORGE has trained on (`GET /api/ne
 - **When a baseline wins,** the card says so and offers that baseline's bundle, so the user still leaves with the best model for their data.
 - **Names** (NEURO-AXIOM, …) are derived from the bundle id: stable across reloads and unique among the cards.
 
-## Repository map
+</details>
+
+### Repository map
 
 | Path | Purpose |
 | --- | --- |
-| `server.py` | FastAPI: dataset intake, search WebSocket (with stop), training jobs, comparison, inference + Grad-CAM, downloads. Binds to localhost. |
-| `architect.py` | Mutation search, run bundles, lineage, promotion. |
-| `neuroforge_core.py` | DynamicCNN (plain / residual / depthwise), dataset adapters, splits, training, metrics, transfer baselines. |
-| `audio_pipeline.py` | WAV decoding, log-mel features, ESC-50 / UrbanSound8K fold handling. |
-| `frontend/` | React studio: editorial home (3D specimen, trajectory, lineage tree + inspector, learning curve, confusion heatmap, Coliseum, live crucible with Grad-CAM, DNA sequencer) and the mutation loop workbench (`/?view=loop`). New evidence panels live in `frontend/src/evidence/`. |
-| `scripts/run_benchmark.py` | Reproducible search → train → baselines benchmark. |
-| `tests/` | `python -m pytest tests -q` (`pip install -r requirements-dev.txt`). |
-| `app.py` | Legacy Streamlit UI, no longer maintained. |
-| `docs/` | Playbooks, system plan, presentation handoff, design archive. |
+| `server.py` | FastAPI: dataset intake, live search, training jobs, comparison, inference with Grad-CAM, downloads |
+| `architect.py` | Mutation search, run bundles, lineage, promotion |
+| `neuroforge_core.py` | DynamicCNN, dataset adapters, splits, training, metrics, transfer baselines |
+| `audio_pipeline.py` | WAV decoding, log-mel features, ESC-50 and UrbanSound8K folds |
+| `frontend/` | React and Three.js studio |
+| `scripts/` | Reproducible benchmark runner and dataset preparation |
+| `tests/` | `pip install -r requirements-dev.txt && python -m pytest tests -q` |
+| `docs/` | Benchmarks, playbooks and the system plan |
+| `app.py` | The original Streamlit UI, no longer maintained |
 
-## Roadmap
+## Next on the anvil
 
-1. ~~Larger image benchmark (Oxford-IIIT Pet)~~ and ESC-50 done above; ~~pretrained audio backbones~~ done (spectrogram adapter, in the search and as baselines). Next: longer final training for the Pets winner.
-2. ~~Repeated seeds~~ done for ESC-50 (seeds 42 and 7, above); still to do for the other datasets, plus a matched random-search baseline to test whether parent-guided mutation helps.
-3. Grouped splits / near-duplicate audit for datasets with multiple crops of one source image.
-4. ~~Search over pretrained backbones and their fine-tuning recipe~~ done (hybrid search space, see above). Next: ensembles of the top designs, kept only if they beat the best single model on validation.
-5. ONNX / Core ML export with measured on-device latency.
-6. ~~Search until a target score~~ done (`--target-accuracy`, `--time-budget`).
+- [ ] A matched random-search baseline, to test whether guided mutation really helps
+- [ ] Repeated seeds for Intel Scenes and crop pest
+- [ ] Backbones pretrained on audio
+- [ ] Ensembles of the top designs, kept only if they beat the best single model on validation
+- [ ] Grouped splits and a near-duplicate audit
+- [ ] ONNX and Core ML export with measured on-device latency
+
+---
+
+<div align="center">
+
+**Built by Vivaan Veer Mahatha**<br>
+<sub>Bennett University</sub>
+
+*Models are forged, not found.*
+
+</div>
